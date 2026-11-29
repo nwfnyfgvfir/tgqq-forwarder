@@ -22,7 +22,7 @@ TGQQ Forwarder 用于在 Telegram、QQ 官方机器人、个人微信之间按�
 - 提供 Telegram Mini App 管理台，可用可视化规则工坊管理关键词、目标、模板、日志和暂停状态；系统页可直接扫码登录个人微信。
 - 内置 RSS / RSSHub 订阅：在管理台「订阅」入口统一管理，新条目发布到 Telegram 频道/群；想让订阅内容进 QQ / 微信，在该频道上再建一条转发规则即可（订阅页的「配置转发规则」按钮会自动预填来源频道）。可选把非中文条目自动翻译成中文（原文在上、译文在下）。
 - 使用 Docker Compose 部署到 VPS。
-- 推送 `v*` 标签时，GitHub Actions 自动构建 Docker 镜像并发布到 GitHub Container Registry。
+- GitHub Actions 为 PR 运行测试和代码检查。推送 `v*` 标签时，检查通过后自动发布 Docker 镜像。
 
 ## 重要限制
 
@@ -259,6 +259,8 @@ TELEGRAM_MAX_MEDIA_MB=20
 TELEGRAM_ALBUM_BUFFER_SECONDS=2.0
 MEDIA_CLEANUP_INTERVAL_SECONDS=3600
 MEDIA_RETENTION_SECONDS=86400
+FORWARD_LOG_RETENTION_DAYS=0
+RSS_HISTORY_RETENTION_DAYS=0
 
 # RSS / RSSHub 订阅（在 Mini App「订阅」入口管理，默认复用管理 Bot 发布）
 RSS_ENABLED=true
@@ -321,6 +323,9 @@ QQ_DOWNLOAD_MEDIA=true
 QQ_MAX_MEDIA_MB=20
 QQ_MEDIA_TIMEOUT_SECONDS=30
 FORWARD_QUEUE_SIZE=1000
+FORWARD_CONCURRENCY=4
+FORWARD_DRAIN_TIMEOUT_SECONDS=10
+TGQQ_STOP_GRACE_PERIOD=30s
 
 # 转发到 Telegram（QQ / 微信 → TG）。目标用「用户账号」发送时不需要任何新配置，
 # 直接复用已登录的 Telethon 账号；想用 Bot API 发送时再填下面两项。
@@ -361,6 +366,8 @@ WEIXIN_DOWNLOAD_MEDIA=true
 WEIXIN_SEND_MEDIA=true
 WEIXIN_MAX_MEDIA_MB=20
 ```
+
+转发默认同时处理最多 4 个目标，同一目标 ID 按消息入队顺序发送。`FORWARD_QUEUE_SIZE` 统计等待和投递中的来源消息，达到上限会记录丢弃。正常停机默认等待队列排空最多 10 秒。提高 `FORWARD_DRAIN_TIMEOUT_SECONDS` 时，请给 Docker 的 `TGQQ_STOP_GRACE_PERIOD` 留出额外的通道关闭时间。
 
 ## 个人微信（扫码登录）
 
@@ -478,7 +485,7 @@ docker compose run --rm tgqq-forwarder python -m app.weixin.login
 
 还原时所有路径会迁移到当前 `DATA_DIR` 下，自定义外部目录也会收纳到其中；不会按备份里的绝对路径向系统任意位置写入。外部目录原文件保留，应用改用还原后的副本。有效配置保存在 `DATA_DIR/.restored-settings.json`，优先于 `.env` 与容器环境变量；之后调整配置需编辑此文件，或删除它以重新使用 `.env`。原 `.env` 若存在，会一并保存为 `DATA_DIR/.restored.env` 供参考。
 
-还原包会核对格式、文件清单、大小、SHA-256 与数据库完整性，并拒绝路径穿越、重复路径、链接和解压超限。覆盖期间记录恢复日志；写入失败会回退，意外退出后会在下次启动、打开数据库前恢复。还原前备份保留在 `DATA_DIR/.backup/rollback-*.zip`，可在系统页下载。完整备份目前支持项目默认的文件型 SQLite；建议用同版本程序还原。
+还原包会核对格式、文件清单、大小、SHA-256 与数据库完整性，并拒绝路径穿越、重复路径、链接和解压超限。覆盖期间记录恢复日志；写入失败会回退，意外退出后会在下次启动、打开数据库前恢复。如果数据切换已提交，重启会完成收尾并保留原始回滚编号。还原前备份保留在 `DATA_DIR/.backup/rollback-*.zip`，可在系统页下载。完整备份目前支持项目默认的文件型 SQLite；建议用同版本程序还原。
 
 默认限制可以在配置中调整；反向代理也需要允许相应上传大小及处理时间：
 
@@ -778,6 +785,12 @@ MEDIA_RETENTION_SECONDS=86400
 
 因此默认情况下**下载的文件会在 24 小时后被自动删除**。如果希望保留更久（例如做归档），把 `MEDIA_RETENTION_SECONDS` 调大；转发队列积压超过保留时长时，消息里的媒体文件可能已被清掉，投递会失败或只剩文本。
 
+### 数据库历史保留
+
+`FORWARD_LOG_RETENTION_DAYS` 和 `RSS_HISTORY_RETENTION_DAYS` 默认为 `0`，表示保留全部历史。设为正数后，服务启动时和此后每天分批清理超期数据。
+
+RSS 清理移除已发布或已跳过条目的正文和历史记录，并保留去重键。待发、发送中和失败条目继续保留。清理后的条目会从历史列表和计数中移除，仍参与后续抓取去重。
+
 ## RSS / RSSHub 订阅推送
 
 链路：**RSS 源 → 内置订阅 worker → Telegram 发布 Bot 发到专用频道 → 既有 Telethon 监听按规则转发到 QQ**。RSS 功能不需要单独的服务，随主程序一起运行。
@@ -847,7 +860,7 @@ MEDIA_RETENTION_SECONDS=86400
 - 「立即试发」用于**端到端自检**：同步抓取当前源、取最新一条，走完整链路（翻译 → 渲染 → 发布到 TG 频道）并**立即返回结果**。它**绕过首次基线与去重**，关键词未命中时也会强制发送（页面会提示）；不写入条目历史，因此不会污染去重基线。发布失败（Bot 权限、频道无效、限流、网络）会在卡片上给出原因。注意：试发只保证 TG 频道收到，TG → QQ 转发仍取决于监听账号是否就绪、转发是否暂停。
 - 抓取失败按指数退避；Telegram 发送失败自动重试，触达 `RSS_MAX_SEND_ATTEMPTS` 后标记失败，可一键重试。
 - 全局转发暂停或 Telegram 监听未就绪时，RSS 仍会抓取和入队，但**不会发布**，面板会显式提示。
-- 修改 Feed URL 会重建基线并跳过旧源未发送条目；修改 TG 目标只会影响之后待发送条目，已发布条目不会重发。
+- 修改 Feed URL 会重建基线并跳过旧源未发送条目。「按关键词重判」只处理当前订阅源中因关键词被跳过的条目。修改 TG 目标只影响之后待发送的条目，已发布的条目会保留在历史中。
 - 翻译在发送前完成并缓存到条目上：已缓存的译文不会重复请求；翻译失败会记录 warning 并按原文发布，不会因此重试或标记失败。
 - 翻译请求**全局限流**：所有翻译调用（预览 / 发送 / 试发）共享 `RSS_TRANSLATE_MAX_CONCURRENCY`（默认 `1`，即串行），避免并发过高触发上游限流；遇 `429` / 超时 / `5xx` 会按 `RSS_TRANSLATE_MAX_ATTEMPTS` 与 `RSS_TRANSLATE_RETRY_BACKOFF_SECONDS` **指数退避重试**（并遵循上游 `Retry-After`），`4xx`（鉴权/参数/模型不存在）与响应格式错误不重试。
 
@@ -987,9 +1000,10 @@ channel | 123456789 | msg_xxx | 频道 123456789
 
 ```text
 .github/workflows/docker-image.yml
+.github/workflows/checks.yml
 ```
 
-当推送符合 `v*` 的标签时，会自动构建并推送镜像到 GitHub Container Registry：
+PR 和 `v*` 标签都会运行 Ruff 与 pytest。标签检查通过后，工作流将镜像推送到 GitHub Container Registry。
 
 ```text
 ghcr.io/<owner>/<repo>:<tag>

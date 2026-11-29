@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import time
 from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from itertools import count
 
 DEFAULT_TTL_SECONDS = 900.0
 DEFAULT_MAX_ENTRIES = 2000
@@ -28,7 +31,8 @@ class SentMessageRegistry:
         self._max_entries = max(1, max_entries)
         self._outgoing_ttl_seconds = outgoing_ttl_seconds
         self._entries: OrderedDict[tuple[str, str], float] = OrderedDict()
-        self._outgoing: OrderedDict[str, float] = OrderedDict()
+        self._outgoing: OrderedDict[tuple[str, int, str, int], float] = OrderedDict()
+        self._outgoing_ids = count()
 
     @staticmethod
     def _key(chat_id: object, message_id: object) -> tuple[str, str] | None:
@@ -76,35 +80,35 @@ class SentMessageRegistry:
 
     # -------------------------------------------------- 发送前的正文登记
 
-    def mark_outgoing(self, text: str | None) -> None:
-        """发送前登记正文。
-
-        Telethon 可能在我们拿到 ``send_message`` 返回值之前就把这条消息的更新推给
-        监听器，此时还查不到 ``message_id``；用「正文 + 短 TTL + 命中即消费」兜住
-        这个竞态，避免消息被自己重新抓取后无限循环。
-        """
-        key = text or ""
+    @contextmanager
+    def track_outgoing(
+        self, account_id: str, chat_id: int, text: str | None
+    ) -> Iterator[None]:
+        """在未知消息 ID 时，仅匹配同一账号和会话中的提前到达的回执。"""
         now = time.monotonic()
         self._prune_outgoing(now)
+        key = (account_id, chat_id, text or "", next(self._outgoing_ids))
         self._outgoing[key] = now
-        self._outgoing.move_to_end(key)
         while len(self._outgoing) > self._max_entries:
             self._outgoing.popitem(last=False)
+        try:
+            yield
+        finally:
+            self._outgoing.pop(key, None)
 
-    def consume_outgoing(self, text: str | None) -> bool:
+    def consume_outgoing(self, account_id: str, chat_id: int | None, text: str | None) -> bool:
         """命中则删除该条登记，保证一条登记最多只吞掉一条消息。"""
-        key = text or ""
-        seen_at = self._outgoing.pop(key, None)
-        if seen_at is None:
+        self._prune_outgoing(time.monotonic())
+        scope = (account_id, chat_id, text or "")
+        key = next((key for key in self._outgoing if key[:3] == scope), None)
+        if key is None:
             return False
-        return time.monotonic() - seen_at <= self._outgoing_ttl_seconds
+        del self._outgoing[key]
+        return True
 
     def _prune_outgoing(self, now: float) -> None:
         while self._outgoing:
             oldest_key, seen_at = next(iter(self._outgoing.items()))
-            if (
-                now - seen_at <= self._outgoing_ttl_seconds
-                and len(self._outgoing) < self._max_entries
-            ):
+            if now - seen_at <= self._outgoing_ttl_seconds:
                 return
             self._outgoing.pop(oldest_key, None)

@@ -845,49 +845,47 @@ class WeixinService:
     async def _flush_pending(self, user_id: str) -> None:
         """尝试补发某联系人的挂起消息；token 仍不可用时原样保留。"""
         async with self._flush_lock:
-            items = list(self._pending.get(user_id) or [])
-            if not items:
-                self._pending.pop(user_id, None)
+            queue = self._pending.get(user_id)
+            if not queue:
                 return
             ttl = max(0, int(self.settings.weixin_pending_send_ttl_seconds))
-            now = time.time()
-            kept: list[PendingWeixinMessage] = []
             delivered = 0
-            for index, item in enumerate(items):
-                if ttl and now - item.created_at > ttl:
+            for item in tuple(queue):
+                if not queue or queue[0] is not item:
+                    continue  # 新消息入队时可能因容量限制淘汰旧条目。
+                age = time.time() - item.created_at
+                if ttl and age > ttl:
                     logger.warning(
                         "Weixin pending message expired user=%s age=%ss",
                         user_id,
-                        int(now - item.created_at),
+                        int(age),
                     )
+                    queue.pop(0)
                     continue
                 item.attempts += 1
                 try:
                     await self._send_now(item.outbound)
                 except (WeixinSessionExpired, WeixinMissingToken):
-                    kept.extend(items[index:])
                     break
                 except WeixinApiError as exc:
                     if exc.errcode == PREPARE_FAILED_ERRCODE:
                         # token 还是不行，后面的也不用试了，留到下次。
-                        kept.extend(items[index:])
                         break
                     logger.warning("Drop pending Weixin message user=%s: %s", user_id, exc)
-                    continue
                 except WeixinError as exc:
                     logger.warning("Drop pending Weixin message user=%s: %s", user_id, exc)
-                    continue
-                delivered += 1
-            if kept:
-                self._pending[user_id] = kept
-            else:
+                else:
+                    delivered += 1
+                if queue and queue[0] is item:
+                    queue.pop(0)
+            if not queue:
                 self._pending.pop(user_id, None)
             if delivered:
                 logger.info(
                     "Flushed %s pending Weixin message(s) user=%s remaining=%s",
                     delivered,
                     user_id,
-                    len(kept),
+                    len(queue),
                 )
 
     def _schedule_flush(self, user_id: str) -> None:

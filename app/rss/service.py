@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
+from datetime import datetime
 from types import SimpleNamespace
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, insert, select, update
 
 from app.config import Settings
 from app.rss.errors import RssError
@@ -19,9 +20,14 @@ from app.rss.formatting import (
 from app.rss.schemas import SubscriptionInput
 from app.rss.translator import AITranslator
 from app.storage.db import Database
-from app.storage.models import RssEntry, RssSubscription, utc_now
+from app.storage.models import RssEntry, RssSeenEntry, RssSubscription, utc_now
 
 logger = logging.getLogger(__name__)
+FEED_CHANGED_REASON = "订阅源已更换"
+
+
+def translation_policy(sub: RssSubscription | SubscriptionInput) -> tuple[bool, str, str]:
+    return sub.translate, sub.translation_detection, sub.message_template
 
 
 class RssService:
@@ -46,46 +52,61 @@ class RssService:
         return sub
 
     @staticmethod
-    async def _serialize(session, sub: RssSubscription) -> dict:
-        rows = (
-            await session.execute(
-                select(RssEntry.status, func.count())
-                .where(RssEntry.subscription_id == sub.id)
-                .group_by(RssEntry.status)
-            )
-        ).all()
-        counts = dict(rows)
+    def _serialize(sub: RssSubscription, *, sent: int, pending: int, failed: int) -> dict:
         return {
             **sub.model_dump(),
-            "sent_count": counts.get("sent", 0),
-            "pending_count": counts.get("pending", 0) + counts.get("sending", 0),
-            "failed_count": counts.get("failed", 0),
+            "sent_count": sent,
+            "pending_count": pending,
+            "failed_count": failed,
         }
 
+    @staticmethod
+    def _counts_query():
+        return select(
+            func.count().filter(RssEntry.status == "sent").label("sent"),
+            func.count().filter(RssEntry.status.in_(["pending", "sending"])).label("pending"),
+            func.count().filter(RssEntry.status == "failed").label("failed"),
+        )
+
+    async def _serialize_one(self, session, sub: RssSubscription) -> dict:
+        counts = (
+            await session.execute(
+                self._counts_query().where(RssEntry.subscription_id == sub.id)
+            )
+        ).one()
+        return self._serialize(sub, sent=counts.sent, pending=counts.pending, failed=counts.failed)
+
     async def list_subscriptions(self) -> list[dict]:
+        counts = (
+            self._counts_query()
+            .add_columns(RssEntry.subscription_id)
+            .group_by(RssEntry.subscription_id)
+            .subquery()
+        )
         async with self.db.session() as session:
-            ids = await session.execute(select(RssSubscription.id).order_by(RssSubscription.id))
-            ids = list(ids.scalars())
-        items = []
-        for subscription_id in ids:
-            try:
-                items.append(await self.get_subscription(subscription_id))
-            except RssError as error:
-                if error.code != "rss_not_found":
-                    raise
-        return items
+            rows = (
+                await session.execute(
+                    select(RssSubscription, counts.c.sent, counts.c.pending, counts.c.failed)
+                    .outerjoin(counts, counts.c.subscription_id == RssSubscription.id)
+                    .order_by(RssSubscription.id)
+                )
+            ).all()
+        return [
+            self._serialize(sub, sent=sent or 0, pending=pending or 0, failed=failed or 0)
+            for sub, sent, pending, failed in rows
+        ]
 
     async def create_subscription(self, payload: SubscriptionInput) -> dict:
         sub = RssSubscription(**payload.model_dump())
         async with self.db.session() as session:
             session.add(sub)
             await session.flush()
-            result = await self._serialize(session, sub)
+            result = await self._serialize_one(session, sub)
         return result
 
     async def get_subscription(self, subscription_id: int) -> dict:
         async with self.subscription_lock(subscription_id), self.db.session() as session:
-            return await self._serialize(session, await self._get(session, subscription_id))
+            return await self._serialize_one(session, await self._get(session, subscription_id))
 
     async def update_subscription(self, subscription_id: int, payload: SubscriptionInput) -> dict:
         async with self.subscription_lock(subscription_id), self.db.session() as session:
@@ -94,9 +115,7 @@ class RssService:
                 payload.include_keywords,
                 payload.exclude_keywords,
             )
-            translation_changed = (
-                sub.translate, sub.translation_detection, sub.message_template
-            ) != (payload.translate, payload.translation_detection, payload.message_template)
+            translation_changed = translation_policy(sub) != translation_policy(payload)
             if sub.feed_url != payload.feed_url:
                 # 保留历史 sent 与去重记录；旧源未完成条目终止，不会错发到新源。
                 await session.execute(
@@ -105,7 +124,12 @@ class RssService:
                         RssEntry.subscription_id == subscription_id,
                         RssEntry.status.in_(["pending", "sending", "failed"]),
                     )
-                    .values(status="skipped", next_retry_at=None, last_error="订阅源已更换")
+                    .values(
+                        status="skipped",
+                        next_retry_at=None,
+                        last_error=FEED_CHANGED_REASON,
+                        skip_reason=FEED_CHANGED_REASON,
+                    )
                 )
                 sub.feed_version += 1
                 sub.initialized = False
@@ -137,7 +161,7 @@ class RssService:
                 # 但不把历史 skipped 补发出去（补发由用户显式触发）。
                 await self._tighten_pending(session, sub)
             await session.flush()
-            return await self._serialize(session, sub)
+            return await self._serialize_one(session, sub)
 
     @staticmethod
     async def _tighten_pending(session, sub: RssSubscription) -> int:
@@ -175,7 +199,7 @@ class RssService:
             if enabled:
                 sub.next_check_at = None
             await session.flush()
-            return await self._serialize(session, sub)
+            return await self._serialize_one(session, sub)
 
     async def delete_subscription(self, subscription_id: int) -> bool:
         async with self.subscription_lock(subscription_id), self.db.session() as session:
@@ -184,9 +208,54 @@ class RssService:
                 delete(RssEntry).where(RssEntry.subscription_id == subscription_id)
             )
             await session.execute(
+                delete(RssSeenEntry).where(RssSeenEntry.subscription_id == subscription_id)
+            )
+            await session.execute(
                 delete(RssSubscription).where(RssSubscription.id == subscription_id)
             )
         return True
+
+    async def archive_history(self, cutoff: datetime, *, batch_size: int = 500) -> int:
+        expired = (
+            RssEntry.status.in_(["sent", "skipped"]),
+            func.coalesce(RssEntry.sent_at, RssEntry.created_at) < cutoff,
+        )
+        async with self.db.session() as session:
+            rows = await session.scalars(
+                select(RssEntry.subscription_id).where(*expired).distinct()
+            )
+            subscriptions = list(rows)
+
+        archived = 0
+        key_exists = select(RssSeenEntry.entry_key).where(
+            RssSeenEntry.subscription_id == RssEntry.subscription_id,
+            RssSeenEntry.entry_key == RssEntry.entry_key,
+        ).exists()
+        for subscription_id in subscriptions:
+            while True:
+                async with self.subscription_lock(subscription_id), self.db.session() as session:
+                    rows = await session.scalars(
+                        select(RssEntry.id)
+                        .where(RssEntry.subscription_id == subscription_id, *expired)
+                        .order_by(RssEntry.id)
+                        .limit(batch_size)
+                    )
+                    ids = list(rows)
+                    if not ids:
+                        break
+                    selected = RssEntry.id.in_(ids)
+                    await session.execute(
+                        insert(RssSeenEntry).from_select(
+                            ["subscription_id", "entry_key"],
+                            select(RssEntry.subscription_id, RssEntry.entry_key)
+                            .where(selected, ~key_exists),
+                        )
+                    )
+                    await session.execute(delete(RssEntry).where(selected))
+                archived += len(ids)
+                if len(ids) < batch_size:
+                    break
+        return archived
 
     async def list_entries(self, subscription_id: int, limit: int = 50) -> list[dict]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 500:

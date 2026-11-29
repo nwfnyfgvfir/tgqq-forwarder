@@ -155,6 +155,20 @@ class LogRepository:
         result = await session.execute(select(func.count()).select_from(ForwardLog))
         return int(result.scalar_one())
 
+    async def prune_before(self, session: AsyncSession, cutoff: datetime, *, limit: int) -> int:
+        ids = (
+            select(ForwardLog.id)
+            .where(ForwardLog.created_at < cutoff)
+            .order_by(ForwardLog.created_at, ForwardLog.id)
+            .limit(limit)
+        )
+        result = await session.execute(
+            delete(ForwardLog).where(ForwardLog.id.in_(ids)).execution_options(
+                synchronize_session=False
+            )
+        )
+        return result.rowcount
+
 
 class SettingRepository:
     async def get(self, session: AsyncSession, key: str, default: str | None = None) -> str | None:

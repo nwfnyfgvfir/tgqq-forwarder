@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
+from weakref import WeakValueDictionary
 
 import httpx
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -141,6 +142,7 @@ class AIContentModerator:
         self.media_preparer = MediaPreparer(settings)
         # Keys include actual media contents; failed or incomplete reviews are never cached.
         self._cache: OrderedDict[str, tuple[float, ModerationDecision]] = OrderedDict()
+        self._review_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     async def close(self) -> None:
         if self._client is not None:
@@ -204,8 +206,19 @@ class AIContentModerator:
         key = "media:" + hashlib.sha256(
             (self._policy_key() + "\0" + text + "\0" + digest).encode()
         ).hexdigest()
-        if (cached := self._cached(key)) is not None:
-            return cached
+        async with self._review_locks.setdefault(key, asyncio.Lock()):
+            if (cached := self._cached(key)) is not None:
+                return cached
+            return await self._review_media(key, text, paths, transcripts, review_note)
+
+    async def _review_media(
+        self,
+        key: str,
+        text: str,
+        paths: list[Path],
+        transcripts: list[str],
+        review_note: str | None,
+    ) -> ModerationDecision:
         for path in paths:
             async with self.media_preparer.prepare(path) as prepared:
                 for offset in range(0, len(prepared.images), 4):
@@ -243,18 +256,19 @@ class AIContentModerator:
         key = "request:" + hashlib.sha256(
             json.dumps([self._policy_key(), text, images]).encode()
         ).hexdigest()
-        if (cached := self._cached(key)) is not None:
-            return cached
-        decision = await self._request(text, images)
-        if decision.blocked and self.settings.qq_ai_moderation_confirm_blocked:
-            # Never cache a provisional block or skip media while confirming a false positive.
-            confirmed = await self._request(text, images, confirmation=True)
-            decision = (
-                replace(confirmed, reason=f"{confirmed.reason}（已复核）")
-                if confirmed.blocked
-                else ModerationDecision(reason=_REVOKED_BLOCK_NOTE)
-            )
-        return self._remember(key, decision)
+        async with self._review_locks.setdefault(key, asyncio.Lock()):
+            if (cached := self._cached(key)) is not None:
+                return cached
+            decision = await self._request(text, images)
+            if decision.blocked and self.settings.qq_ai_moderation_confirm_blocked:
+                # Never cache a provisional block while confirming a false positive.
+                confirmed = await self._request(text, images, confirmation=True)
+                decision = (
+                    replace(confirmed, reason=f"{confirmed.reason}（已复核）")
+                    if confirmed.blocked
+                    else ModerationDecision(reason=_REVOKED_BLOCK_NOTE)
+                )
+            return self._remember(key, decision)
 
     def _endpoint(self, *, transcription: bool = False) -> str:
         settings = self.settings

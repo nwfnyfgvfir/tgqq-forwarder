@@ -72,6 +72,12 @@ class FakeTelethonClient:
         self.messages: list[tuple[object, str, dict]] = []
         self.files: list[tuple[object, str, dict]] = []
 
+    async def get_input_entity(self, entity):
+        return entity
+
+    async def get_peer_id(self, entity):
+        return entity if isinstance(entity, int) else -1001
+
     async def send_message(self, entity, text, **kwargs):
         self.messages.append((entity, text, kwargs))
         return FakeSentMessage(entity if isinstance(entity, int) else -1001, 11)
@@ -153,18 +159,25 @@ def test_registry_ignores_missing_values() -> None:
 
 def test_registry_consumes_outgoing_text_once() -> None:
     registry = SentMessageRegistry()
-    registry.mark_outgoing("hi")
-
-    assert registry.consume_outgoing("hi") is True
-    # 一条登记只吞一条消息，避免误伤用户随后手打的同样内容。
-    assert registry.consume_outgoing("hi") is False
+    with registry.track_outgoing("main", -1001, "hi"):
+        assert not registry.consume_outgoing("other-account", -1001, "hi")
+        assert not registry.consume_outgoing("main", -1002, "hi")
+        assert registry.consume_outgoing("main", -1001, "hi")
+        assert not registry.consume_outgoing("main", -1001, "hi")
 
 
 def test_registry_outgoing_text_expires() -> None:
     registry = SentMessageRegistry(outgoing_ttl_seconds=-1.0)
-    registry.mark_outgoing("hi")
+    with registry.track_outgoing("main", -1001, "hi"):
+        assert not registry.consume_outgoing("main", -1001, "hi")
 
-    assert registry.consume_outgoing("hi") is False
+
+def test_registry_tracks_two_overlapping_sends_with_the_same_text() -> None:
+    registry = SentMessageRegistry()
+    with registry.track_outgoing("main", -1001, "hi"), registry.track_outgoing("main", -1001, "hi"):
+        assert registry.consume_outgoing("main", -1001, "hi")
+        assert registry.consume_outgoing("main", -1001, "hi")
+        assert not registry.consume_outgoing("main", -1001, "hi")
 
 
 async def test_user_sender_sends_text_and_records_message() -> None:
@@ -179,8 +192,39 @@ async def test_user_sender_sends_text_and_records_message() -> None:
     assert client.messages[0][1] == "hi"
     assert manager.requested == ["main"]
     assert registry.is_recent(-1001234, 11) is True
-    # 发送前登记的正文用于兜住「更新先到」的竞态。
-    assert registry.consume_outgoing("hi") is True
+    assert not registry.consume_outgoing("main", -1001234, "hi")
+
+
+async def test_early_outgoing_update_matches_only_resolved_peer_and_sender() -> None:
+    registry = SentMessageRegistry()
+
+    class Client(FakeTelethonClient):
+        async def send_message(self, entity, text, **kwargs):
+            assert not registry.consume_outgoing("other", -1001, text)
+            assert not registry.consume_outgoing("main", -1002, text)
+            assert registry.consume_outgoing("main", -1001, text)
+            return await super().send_message(entity, text, **kwargs)
+
+    sender = TelegramUserSender(
+        make_settings(), lambda: FakeAccountManager(FakeListener(Client())), registry
+    )
+    await sender.send(telegram_target("@test_channel"), make_message(), "hi")
+    assert registry.is_recent(-1001, 11)
+
+
+async def test_user_sender_removes_pending_marker_when_send_fails() -> None:
+    registry = SentMessageRegistry()
+
+    class Client(FakeTelethonClient):
+        async def send_message(self, entity, text, **kwargs):
+            raise RuntimeError("send failed")
+
+    sender = TelegramUserSender(
+        make_settings(), lambda: FakeAccountManager(FakeListener(Client())), registry
+    )
+    with pytest.raises(RuntimeError, match="send failed"):
+        await sender.send(telegram_target("-1234"), make_message(), "hi")
+    assert not registry.consume_outgoing("main", -1234, "hi")
 
 
 async def test_user_sender_resolves_saved_messages_alias() -> None:

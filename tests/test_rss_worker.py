@@ -2,21 +2,23 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.exc import IntegrityError
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
 from app.config import Settings
 from app.rss.errors import RssError
 from app.rss.fetcher import FeedEntry, FeedResult, parse_feed
-from app.rss.publisher import PublishResult
+from app.rss.publisher import PublishResult, RssPublisher
 from app.rss.schemas import SubscriptionInput
 from app.rss.service import RssService
 from app.rss.worker import RssWorker
 from app.storage.db import Database
-from app.storage.models import RssEntry, RssSubscription, utc_now
+from app.storage.models import ForwardLog, RssEntry, RssSeenEntry, RssSubscription, utc_now
+from app.worker.history_cleanup import HistoryCleanupWorker
 
 
 class FakeFetcher:
@@ -917,3 +919,190 @@ async def test_reevaluate_keywords_requeues_only_keyword_skips(context) -> None:
     assert rows["Entry 1"]["status"] == "pending"
     assert rows["Entry 1"]["skip_reason"] is None
     assert rows["Entry 2"]["status"] == "skipped"
+
+
+async def test_reevaluate_keywords_leaves_all_previous_feed_entries_skipped(context) -> None:
+    _, _, fetcher, publisher, service, worker = context
+    ready = False
+
+    async def can_publish():
+        return ready
+
+    worker.can_publish = can_publish
+    sub = await service.create_subscription(
+        payload(initial_policy="latest", include_keywords=["Entry 1"])
+    )
+    await worker.process_subscription(sub["id"])
+    assert any(row["status"] == "pending" for row in await service.list_entries(sub["id"]))
+
+    new_url = "https://example.org/feed"
+    await service.update_subscription(
+        sub["id"], payload(feed_url=new_url, include_keywords=["Current baseline"])
+    )
+    fetcher.result = FeedResult(
+        "Current", [entry(4, title="Current keyword skip"), entry(5, title="Current baseline")]
+    )
+    await worker.process_subscription(sub["id"])
+    await service.update_subscription(sub["id"], payload(feed_url=new_url))
+    ready = True
+    result = await worker.reevaluate_keywords(sub["id"])
+    await worker._jobs[sub["id"]]
+
+    assert result["requeued_count"] == 1 and result["kept_count"] == 4
+    assert [call[2] for call in publisher.calls] == ["https://example.com/4"]
+    rows = {row["title"]: row for row in await service.list_entries(sub["id"])}
+    assert rows["Entry 1"]["skip_reason"] == "订阅源已更换"
+    assert all(rows[f"Entry {number}"]["status"] == "skipped" for number in (1, 2, 3))
+
+
+@pytest.mark.parametrize(
+    "change", ["paused", "readiness_error", "disabled", "feed", "target", "template"]
+)
+async def test_bot_rechecks_readiness_and_subscription_after_wait(context, monkeypatch, change):
+    db, settings, _, _, service, worker = context
+    ready = True
+    waiting = asyncio.Event()
+    sent = []
+
+    async def can_publish():
+        if not ready and change == "readiness_error":
+            raise RuntimeError("readiness unavailable")
+        return ready
+
+    class Bot:
+        async def initialize(self):
+            pass
+
+        async def shutdown(self):
+            pass
+
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+            return SimpleNamespace(message_id=len(sent), chat=SimpleNamespace(id=-100123))
+
+    publisher = RssPublisher(settings, sender=Bot())
+    send_if_ready = publisher.send_if_ready
+
+    async def observe_bot_wait(*args):
+        waiting.set()
+        return await send_if_ready(*args)
+
+    monkeypatch.setattr(publisher, "send_if_ready", observe_bot_wait)
+    worker.publisher = publisher
+    worker.can_publish = can_publish
+    sub = await service.create_subscription(payload(initial_policy="latest", initial_count=1))
+    async with publisher._gate().lock:
+        await worker.trigger_check(sub["id"])
+        await asyncio.wait_for(waiting.wait(), timeout=1)
+        if change in {"paused", "readiness_error"}:
+            ready = False
+        elif change == "disabled":
+            await service.set_enabled(sub["id"], False)
+        elif change == "feed":
+            await service.update_subscription(sub["id"], payload(feed_url="https://example.org/rss"))
+        elif change == "template":
+            async with db.session() as session:
+                rows = await session.scalars(select(RssEntry).where(RssEntry.status == "sending"))
+                rows.one().translated_title = "原来的译文"
+            await service.update_subscription(sub["id"], payload(message_template="新模板 {title}"))
+        else:
+            await service.update_subscription(sub["id"], payload(tg_chat_id="-100456"))
+    await asyncio.wait_for(worker._jobs[sub["id"]], timeout=1)
+
+    assert sent == []
+    if change == "feed":
+        assert all(row["status"] == "skipped" for row in await service.list_entries(sub["id"]))
+        return
+    pending = [row for row in await service.list_entries(sub["id"]) if row["status"] == "pending"]
+    assert len(pending) == 1 and pending[0]["attempts"] == 0
+    assert pending[0]["translated_title"] is None
+    ready = True
+    if change == "disabled":
+        await service.set_enabled(sub["id"], True)
+    await worker.process_subscription(sub["id"])
+    assert len(sent) == 1
+    assert sent[0]["chat_id"] == (-100456 if change == "target" else -100123)
+    if change == "template":
+        assert sent[0]["text"].startswith("新模板")
+
+
+async def test_subscription_counts_and_large_feed_dedupe_batch_reads(context) -> None:
+    db, _, fetcher, publisher, service, worker = context
+    sub = await service.create_subscription(payload())
+    empty = await service.create_subscription(payload(name="Empty"))
+    source_entries = [entry(number) for number in range(501)]
+    async with db.session() as session:
+        session.add_all([
+            RssEntry(
+                subscription_id=sub["id"], entry_key=f"0:{item.entry_key}",
+                title=item.title, summary=item.summary, link=item.link, status="sent",
+            )
+            for item in source_entries
+        ])
+    fetcher.result = FeedResult("Feed", [*source_entries, entry(501), entry(501)])
+    selects = []
+
+    @event.listens_for(db.engine.sync_engine, "before_cursor_execute")
+    def count_reads(_conn, _cursor, statement, _params, _context, _executemany):
+        if statement.startswith("SELECT"):
+            selects.append(statement)
+
+    listed = await service.list_subscriptions()
+    assert [(item["id"], item["sent_count"], item["pending_count"]) for item in listed] == [
+        (sub["id"], 501, 0), (empty["id"], 0, 0),
+    ]
+    assert len(selects) == 1
+    selects.clear()
+    await worker.process_subscription(sub["id"])
+    assert sum("UNION ALL" in sql and "rss_seen_entry.entry_key" in sql for sql in selects) == 2
+    assert len(selects) < 10
+    assert not publisher.calls
+    entries = await service.list_entries(sub["id"], limit=3)
+    assert entries[0]["title"] == "Entry 501" and entries[0]["status"] == "skipped"
+    assert entries[1]["title"] == "Entry 500"
+
+
+async def test_retention_preserves_seen_keys_and_unfinished_entries(context) -> None:
+    db, settings, fetcher, publisher, service, worker = context
+    sub = await service.create_subscription(payload())
+    now = utc_now()
+    old = now - timedelta(days=45)
+    entries = [entry(number) for number in range(1, 6)]
+    async with db.session() as session:
+        states = [
+            ("sent", old), ("skipped", None), ("pending", None), ("failed", None), ("sent", now)
+        ]
+        session.add_all([
+            RssEntry(
+                subscription_id=sub["id"], entry_key=f"0:{item.entry_key}",
+                title=item.title, summary=item.summary, link=item.link,
+                status=status, created_at=old, sent_at=sent_at,
+            )
+            for item, (status, sent_at) in zip(entries, states, strict=True)
+        ])
+        session.add_all([
+            ForwardLog(qq_target_type="group", qq_target_id="old", created_at=old),
+            ForwardLog(qq_target_type="group", qq_target_id="new", created_at=now),
+        ])
+    cleanup = HistoryCleanupWorker(settings, service)
+    await cleanup.cleanup_once()
+    assert len(await service.list_entries(sub["id"])) == 5
+    settings.forward_log_retention_days = settings.rss_history_retention_days = 30
+    await cleanup.cleanup_once()
+    await cleanup.cleanup_once()
+
+    async with db.session() as session:
+        log_targets = list(await session.scalars(select(ForwardLog.qq_target_id)))
+        seen = set(await session.scalars(select(RssSeenEntry.entry_key)))
+    assert log_targets == ["new"]
+    assert seen == {"0:guid-1", "0:guid-2"}
+    assert {row["status"] for row in await service.list_entries(sub["id"])} == {
+        "pending", "failed", "sent"
+    }
+    fetcher.result = FeedResult("Feed", entries)
+    await worker.process_subscription(sub["id"], force=True)
+    assert [call[2] for call in publisher.calls] == ["https://example.com/3"]
+    assert len(await service.list_entries(sub["id"])) == 3
+    await service.delete_subscription(sub["id"])
+    async with db.session() as session:
+        assert list(await session.scalars(select(RssSeenEntry))) == []

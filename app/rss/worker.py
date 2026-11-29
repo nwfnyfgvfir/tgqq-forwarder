@@ -5,23 +5,26 @@ import logging
 import math
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from itertools import batched
 
-from sqlalchemy import select, update
+from sqlalchemy import select, union_all, update
 from sqlalchemy.exc import IntegrityError
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 
 from app.config import Settings
 from app.rss.errors import RssError
 from app.rss.formatting import (
+    EXCLUDE_KEYWORD_SKIP_PREFIX,
+    INCLUDE_KEYWORD_SKIP_REASON,
     keyword_skip_reason,
     matches_keywords,
     render_entry,
     translated_fields,
 )
-from app.rss.publisher import RssPublisher
-from app.rss.service import RssService
+from app.rss.publisher import PublishDeferred, RssPublisher
+from app.rss.service import RssService, translation_policy
 from app.rss.translator import AITranslator
-from app.storage.models import RssEntry, RssSubscription, utc_now
+from app.storage.models import RssEntry, RssSeenEntry, RssSubscription, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -164,11 +167,17 @@ class RssWorker:
             )
             requeued = 0
             kept = 0
+            feed_prefix = f"{sub.feed_version}:"
             for entry in entries:
-                if entry.skip_reason == BASELINE_SKIP_REASON:
-                    kept += 1
-                    continue
-                if not (entry.link or "").strip():
+                reason = entry.skip_reason or ""
+                if (
+                    not entry.entry_key.startswith(feed_prefix)
+                    or not (entry.link or "").strip()
+                    or (
+                        reason != INCLUDE_KEYWORD_SKIP_REASON
+                        and not reason.startswith(EXCLUDE_KEYWORD_SKIP_PREFIX)
+                    )
+                ):
                     kept += 1
                     continue
                 reason = keyword_skip_reason(sub, entry)
@@ -473,19 +482,22 @@ class RssWorker:
             stored.last_modified = result.last_modified
             stored.feed_title = result.feed_title
             selected = {e.entry_key for e in result.entries[-stored.initial_count :]}
-            for entry in result.entries:
-                # feed_version 隔离更换源后的去重空间，旧表历史保留。
-                entry_key = f"{stored.feed_version}:{entry.entry_key}"
-                existing = (
-                    await session.execute(
-                        select(RssEntry.id).where(
-                            RssEntry.subscription_id == stored.id,
-                            RssEntry.entry_key == entry_key,
-                        )
-                    )
-                ).scalar_one_or_none()
-                if existing is not None:
+            # feed_version 隔离更换源后的去重空间，旧表历史保留。
+            keys = [f"{stored.feed_version}:{entry.entry_key}" for entry in result.entries]
+            existing: set[str] = set()
+            seen = union_all(
+                select(RssEntry.entry_key).where(RssEntry.subscription_id == stored.id),
+                select(RssSeenEntry.entry_key).where(RssSeenEntry.subscription_id == stored.id),
+            ).subquery()
+            for batch in batched(dict.fromkeys(keys), 500):
+                rows = await session.scalars(
+                    select(seen.c.entry_key).where(seen.c.entry_key.in_(batch))
+                )
+                existing.update(rows)
+            for entry, entry_key in zip(result.entries, keys, strict=True):
+                if entry_key in existing:
                     continue
+                existing.add(entry_key)
                 # 关键词过滤先算原因，跳过时把原因落库，便于在条目历史里自查。
                 reason = keyword_skip_reason(stored, entry)
                 if not entry.link:
@@ -563,7 +575,11 @@ class RssWorker:
                 entry = await session.get(RssEntry, entry_id)
                 if sub is None or not sub.enabled or not self.settings.rss_enabled:
                     return
-                if entry is None or entry.status != "pending":
+                if (
+                    entry is None
+                    or entry.subscription_id != subscription_id
+                    or entry.status != "pending"
+                ):
                     return
                 if entry.next_retry_at is not None and entry.next_retry_at > utc_now():
                     return
@@ -580,14 +596,10 @@ class RssWorker:
                     entry.last_error = "RSS 发送已达到重试上限"
                     entry.next_retry_at = None
                     return
+                retry_at = entry.next_retry_at
                 entry.status = "sending"
                 entry.attempts += 1
                 entry.next_retry_at = None
-                # 发送前复查当前启用的目标聊天。
-                chat_id = sub.tg_chat_id
-            self._next_send_at = (
-                asyncio.get_running_loop().time() + self.settings.rss_send_interval_seconds
-            )
             # 渲染在锁外进行，耗时计算不阻塞列表、停用、更新和删除。
             try:
                 text = render_entry(sub, entry)
@@ -606,7 +618,27 @@ class RssWorker:
             # 已在途发送无法撤回；网络期间不持有 CRUD 锁或 DB transaction，
             # 取消保留 sending。
             try:
-                result = await self.publisher.send(chat_id, text, entry.link)
+                result = await self._publish_entry(sub, entry, text)
+            except PublishDeferred as error:
+                async with (
+                    self.service.subscription_lock(subscription_id),
+                    self.service.db.session() as session,
+                ):
+                    stored = await session.get(RssEntry, entry_id)
+                    if self._same_sending(stored, entry):
+                        current = await session.get(RssSubscription, subscription_id)
+                        if (
+                            current is not None
+                            and translation_policy(current) != translation_policy(sub)
+                        ):
+                            stored.detected_language = None
+                            stored.translated_title = None
+                            stored.translated_summary = None
+                        stored.status = "pending"
+                        stored.attempts -= 1
+                        stored.next_retry_at = retry_at
+                if error.__cause__ is not None:
+                    raise
             except Exception as error:
                 await self._record_failure(entry, error)
             else:
@@ -624,6 +656,44 @@ class RssWorker:
                     stored.last_error = None
                     stored.next_retry_at = None
 
+    async def _publish_entry(self, sub: RssSubscription, entry: RssEntry, text: str):
+        async def before_send() -> bool:
+            try:
+                async with self.service.subscription_lock(sub.id):
+                    async with self.service.db.session() as session:
+                        result = await session.execute(
+                            select(RssSubscription, RssEntry)
+                            .join(RssEntry, RssEntry.subscription_id == RssSubscription.id)
+                            .where(RssSubscription.id == sub.id, RssEntry.id == entry.id)
+                        )
+                        live = result.one_or_none()
+                    if live is None:
+                        return False
+                    current, queued = live
+                    if (
+                        not self._same_feed(current, sub)
+                        or current.updated_at != sub.updated_at
+                        or current.tg_chat_id != sub.tg_chat_id
+                        or not self._same_sending(queued, entry)
+                    ):
+                        return False
+                    if self.can_publish is not None and not await self.can_publish():
+                        return False
+            except Exception as error:
+                raise PublishDeferred from error
+            self._next_send_at = (
+                asyncio.get_running_loop().time() + self.settings.rss_send_interval_seconds
+            )
+            return True
+
+        # 正式发布在 Bot 自身的限流等待结束后再检查。直接注入的发送器在调用前检查。
+        send_if_ready = getattr(self.publisher, "send_if_ready", None)
+        if send_if_ready is not None:
+            return await send_if_ready(sub.tg_chat_id, text, entry.link, before_send)
+        if not await before_send():
+            raise PublishDeferred
+        return await self.publisher.send(sub.tg_chat_id, text, entry.link)
+
     async def _translate_pending(self, subscription_id: int, entry_id: int) -> None:
         """锁外翻译 title/summary 并短事务写回；失败或条目状态变化则按原文发布。"""
         if not self.settings.rss_translate_enabled:
@@ -636,7 +706,10 @@ class RssWorker:
             entry = await session.get(RssEntry, entry_id)
             if sub is None or not sub.enabled or not sub.translate:
                 return
-            if entry is None or entry.status != "pending":
+            if (
+                entry is None or entry.subscription_id != subscription_id
+                or entry.status != "pending"
+            ):
                 return
             if entry.next_retry_at is not None and entry.next_retry_at > utc_now():
                 return
@@ -644,7 +717,7 @@ class RssWorker:
             if entry.detected_language or entry.translated_title or entry.translated_summary:
                 return
             fields = self._translation_fields(entry.title, entry.summary, sub.message_template)
-            policy = (sub.translate, sub.translation_detection, sub.message_template)
+            policy = translation_policy(sub)
         if not fields:
             return
         result = await self._translate_fields(fields, detection_mode=sub.translation_detection)
@@ -657,9 +730,7 @@ class RssWorker:
         ):
             stored = await session.get(RssEntry, entry_id)
             current = await session.get(RssSubscription, subscription_id)
-            if current is None or not current.enabled or policy != (
-                current.translate, current.translation_detection, current.message_template
-            ):
+            if current is None or not current.enabled or policy != translation_policy(current):
                 return
             if stored is None or stored.status != "pending":
                 return

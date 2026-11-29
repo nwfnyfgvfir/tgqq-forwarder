@@ -214,6 +214,8 @@ class Settings(BaseSettings):
     telegram_album_buffer_seconds: float = 2.0
     media_cleanup_interval_seconds: int = 3600
     media_retention_seconds: int = 86400
+    forward_log_retention_days: int = Field(default=0, ge=0, le=36500)
+    rss_history_retention_days: int = Field(default=0, ge=0, le=36500)
 
     tg_admin_bot_token: str | None = None
     admin_telegram_user_ids: Annotated[list[int], NoDecode] = []
@@ -508,6 +510,8 @@ class Settings(BaseSettings):
     weixin_max_media_mb: int = 20
 
     forward_queue_size: int = 1000
+    forward_concurrency: int = Field(default=4, ge=1, le=64)
+    forward_drain_timeout_seconds: float = Field(default=10, ge=0, le=300, allow_inf_nan=False)
     default_message_template: str = DEFAULT_MESSAGE_TEMPLATE
 
     @field_validator("admin_telegram_user_ids", mode="before")

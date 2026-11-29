@@ -5,10 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.channels.router import DeliveryResult
 from app.config import Settings
 from app.qq_official.moderation import QQ_VIOLATION_NOTICE
 from app.rules.models import TelegramForwardMessage
-from app.storage.models import ForwardStatus
+from app.storage.models import ForwardStatus, ForwardTarget
 from app.worker.forward_queue import ForwardQueue
 
 
@@ -179,6 +180,96 @@ async def test_enqueue_drops_when_full() -> None:
     assert snapshot["queue_max_size"] == 1
     assert snapshot["queue_dropped_total"] == 1
     assert snapshot["forward_consumer_alive"] is False
+
+
+@pytest.mark.asyncio
+async def test_slow_target_preserves_its_order_without_blocking_other_targets() -> None:
+    settings = Settings(forward_concurrency=2, forward_drain_timeout_seconds=2)
+    slow_started = asyncio.Event()
+    fast_finished = asyncio.Event()
+    release_slow = asyncio.Event()
+    deliveries = {"qq-group": [], "telegram-chat": []}
+
+    class MultiTargetService(FakeService):
+        async def targets_for(self, rule):
+            return [
+                ForwardTarget(rule_id=rule.id, target_type="group", target_id="qq-group"),
+                ForwardTarget(
+                    rule_id=rule.id, platform="telegram", target_type="chat",
+                    target_id="telegram-chat",
+                ),
+            ]
+
+    class Router:
+        async def deliver(self, rule, message, text, target):
+            deliveries[target.target_id].append(message.message_id)
+            if target.platform == "qq" and message.message_id == 1:
+                slow_started.set()
+                await release_slow.wait()
+            if target.platform == "telegram" and message.message_id == 2:
+                fast_finished.set()
+            return DeliveryResult()
+
+    service = MultiTargetService(rules=[make_rule()])
+    queue = ForwardQueue(settings, service, FakeSender(), router=Router())
+    await queue.start()
+    try:
+        await queue.enqueue(make_message(message_id=1))
+        await asyncio.wait_for(slow_started.wait(), timeout=1)
+        await queue.enqueue(make_message(message_id=2))
+        await asyncio.wait_for(fast_finished.wait(), timeout=1)
+        assert deliveries == {"qq-group": [1], "telegram-chat": [1, 2]}
+
+        stop_task = asyncio.create_task(queue.stop())
+        await asyncio.sleep(0)
+        assert not stop_task.done()
+        await queue.enqueue(make_message(message_id=3))
+        release_slow.set()
+        await asyncio.wait_for(stop_task, timeout=1)
+    finally:
+        release_slow.set()
+        await queue.stop()
+
+    assert deliveries == {"qq-group": [1, 2], "telegram-chat": [1, 2]}
+    assert queue.size == 0 and queue.dropped_total == 0
+    assert len(service.log_calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_shutdown_deadline_cancels_unfinished_messages_and_queue_can_restart() -> None:
+    settings = Settings(
+        forward_queue_size=2, forward_concurrency=1, forward_drain_timeout_seconds=0.05
+    )
+    sending = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    class BlockingSender(FakeSender):
+        async def send(self, outbound):
+            try:
+                sending.set()
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+    service = FakeService(rules=[make_rule()])
+    queue = ForwardQueue(settings, service, BlockingSender())
+    await queue.start()
+    try:
+        await queue.enqueue(make_message(message_id=1))
+        await asyncio.wait_for(sending.wait(), timeout=1)
+        await queue.enqueue(make_message(message_id=2))
+        await asyncio.wait_for(queue.stop(), timeout=1)
+        assert cancelled.is_set()
+        assert queue.size == 0 and queue.dropped_total == 2
+        await asyncio.wait_for(queue.queue.join(), timeout=1)
+
+        service.rules.clear()
+        await queue.start()
+        await queue.enqueue(make_message(message_id=3))
+        await asyncio.wait_for(queue.queue.join(), timeout=1)
+        assert queue.status_snapshot()["forward_processed_total"] == 1
+    finally:
+        await queue.stop()
 
 
 @pytest.mark.asyncio

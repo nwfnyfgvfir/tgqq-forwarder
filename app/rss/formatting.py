@@ -12,6 +12,8 @@ from app.rss.schemas import template_fields, validate_template
 BLANK_LINES = re.compile(r"\n{3,}")
 PARAGRAPHS = re.compile(r"\n{2,}")
 TRANSLATED_FIELDS = ("title", "summary")
+INCLUDE_KEYWORD_SKIP_REASON = "未命中包含关键词"
+EXCLUDE_KEYWORD_SKIP_PREFIX = "命中排除关键词："
 # 译文与原文的相似度阈值：超过即视为「模型只是改写了标点」，不当作翻译结果。
 SAME_TEXT_RATIO = 0.95
 
@@ -59,10 +61,10 @@ def keyword_skip_reason(config, entry) -> str | None:
         keyword for keyword in config.exclude_keywords if keyword and keyword.casefold() in text
     ]
     if excludes:
-        return "命中排除关键词：" + "、".join(excludes)
+        return EXCLUDE_KEYWORD_SKIP_PREFIX + "、".join(excludes)
     includes = [keyword for keyword in config.include_keywords if keyword]
     if includes and not any(keyword.casefold() in text for keyword in includes):
-        return "未命中包含关键词"
+        return INCLUDE_KEYWORD_SKIP_REASON
     return None
 
 

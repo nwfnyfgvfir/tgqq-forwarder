@@ -137,7 +137,7 @@ class TelegramAccountManager:
             ", ".join(sorted(self._listeners)),
         )
 
-    async def stop(self) -> None:
+    async def stop_receiving(self) -> None:
         self._stopping.set()
         watch_tasks = list(self._watch_tasks.values())
         for task in watch_tasks:
@@ -149,6 +149,14 @@ class TelegramAccountManager:
                 pass
         self._watch_tasks.clear()
 
+        for account_id, listener in list(self._listeners.items()):
+            try:
+                await listener.stop_receiving()
+            except Exception:
+                logger.exception("Failed to stop receiving for Telegram account %s", account_id)
+
+    async def stop(self) -> None:
+        await self.stop_receiving()
         for account_id, listener in list(self._listeners.items()):
             try:
                 await listener.stop()

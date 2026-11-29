@@ -187,6 +187,9 @@ async def runtime_context(tmp_path, monkeypatch):
     class StubAccountManager(component("accounts")):
         connected = True
 
+        async def stop_receiving(self):
+            events.append("accounts:stop_receiving")
+
         def is_any_connected(self):
             return self.started and self.connected
 
@@ -366,7 +369,8 @@ async def test_runtime_start_stop_order_and_dynamic_can_publish(runtime_context)
     await runtime.stop()
     assert context.events[9:] == [
         "miniapp:stop", "rss:stop", "publisher:stop", "fetcher:close", "admin:stop",
-        "accounts:stop", "cleanup:stop", "queue:stop", "qq:stop", "db:dispose",
+        "accounts:stop_receiving", "cleanup:stop", "queue:stop", "accounts:stop", "qq:stop",
+        "db:dispose",
     ]
     assert not runtime.rss_worker.status_snapshot()["worker_running"]
     assert runtime.rss_worker.publisher.closed and runtime.rss_service.fetcher.closed

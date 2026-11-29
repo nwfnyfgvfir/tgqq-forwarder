@@ -84,12 +84,15 @@ class TelegramUserListener:
             self.account_user_id,
         )
 
-    async def stop(self) -> None:
+    async def stop_receiving(self) -> None:
         if self._started:
+            self._started = False
             self.client.remove_event_handler(self._handle_new_message)
         await self.album_buffer.flush_all()
+
+    async def stop(self) -> None:
+        await self.stop_receiving()
         await self.client.disconnect()
-        self._started = False
         self.is_authorized = False
         logger.info("Telegram user listener stopped account=%s", self.account.id)
 
@@ -103,7 +106,9 @@ class TelegramUserListener:
                 message_id = getattr(event.message, "id", None)
                 if self.sent_registry.is_recent(event.chat_id, message_id) or (
                     getattr(event, "outgoing", False)
-                    and self.sent_registry.consume_outgoing(event.raw_text or "")
+                    and self.sent_registry.consume_outgoing(
+                        self.account.id, event.chat_id, event.raw_text
+                    )
                 ):
                     logger.debug(
                         "Skip self-sent Telegram message account=%s chat=%s message=%s",
@@ -121,7 +126,8 @@ class TelegramUserListener:
             message.account_id = self.account.id
             message.account_user_id = self.account_user_id
             message.account_username = self.account_username
-            await self.album_buffer.handle(message)
+            if self._started:
+                await self.album_buffer.handle(message)
         except Exception:
             logger.exception(
                 "Failed to handle Telegram message account=%s",

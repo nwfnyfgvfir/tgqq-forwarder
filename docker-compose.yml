@@ -3,6 +3,7 @@ services:
     image: ${TGQQ_IMAGE:?请在 .env 中设置 TGQQ_IMAGE，例如 ghcr.io/你的GitHub用户名/你的仓库名:latest}
     container_name: tgqq-forwarder
     restart: unless-stopped
+    stop_grace_period: ${TGQQ_STOP_GRACE_PERIOD:-30s}
     env_file:
       - .env
     environment:

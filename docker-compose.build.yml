@@ -4,6 +4,7 @@ services:
     image: tgqq-forwarder-dev
     container_name: tgqq-forwarder
     restart: unless-stopped
+    stop_grace_period: ${TGQQ_STOP_GRACE_PERIOD:-30s}
     env_file:
       - .env
     environment:

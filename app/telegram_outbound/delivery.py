@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -131,30 +131,31 @@ class TelegramUserSender:
             raise TelegramDeliveryError(f"Telegram 账号未登录：{account_id or listener.account_id}")
 
         client = listener.client
-        entity = _user_chat_ref(target.target_id)
-        # 先登记正文：更新有可能早于 send 的返回值到达监听器。
-        self.registry.mark_outgoing(text)
+        entity = await client.get_input_entity(_user_chat_ref(target.target_id))
+        chat_id = await client.get_peer_id(entity)
+
+        async def send_tracked(request: Awaitable, caption: str | None) -> None:
+            with self.registry.track_outgoing(listener.account_id, chat_id, caption):
+                self._remember(await request)
+
         media = _existing_media(message)
         if media:
             caption = text or None
             if caption is not None and len(caption) > MAX_CAPTION_LENGTH:
                 # Telegram caption 有 1024 字上限，超长时正文单独发一条。
-                sent = await client.send_message(
-                    entity, text, parse_mode=None, link_preview=False
+                await send_tracked(
+                    client.send_message(entity, text, parse_mode=None, link_preview=False), text
                 )
-                self._remember(sent)
                 caption = None
-            first_path, first_kind, first_name = media[0]
-            sent = await self._send_file(
-                client, entity, first_path, first_kind, caption, first_name
-            )
-            self._remember(sent)
-            for path, kind, filename in media[1:]:
-                sent = await self._send_file(client, entity, path, kind, None, filename)
-                self._remember(sent)
+            for path, kind, filename in media:
+                await send_tracked(
+                    self._send_file(client, entity, path, kind, caption, filename), caption
+                )
+                caption = None
             return
-        sent = await client.send_message(entity, text, parse_mode=None, link_preview=False)
-        self._remember(sent)
+        await send_tracked(
+            client.send_message(entity, text, parse_mode=None, link_preview=False), text
+        )
 
     @staticmethod
     async def _send_file(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import weakref
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from telegram import Bot, LinkPreviewOptions
@@ -18,6 +19,10 @@ from app.rss.formatting import fit_message
 class PublishResult:
     message_id: int
     chat_id: int
+
+
+class PublishDeferred(Exception):
+    """The worker paused before the request was sent."""
 
 
 class _BotGate:
@@ -53,6 +58,15 @@ class RssPublisher:
         gate.next_send_at = max(gate.next_send_at, asyncio.get_running_loop().time() + seconds)
 
     async def send(self, tg_chat_id: str, text: str, link: str = "") -> PublishResult:
+        return await self.send_if_ready(tg_chat_id, text, link, None)
+
+    async def send_if_ready(
+        self,
+        tg_chat_id: str,
+        text: str,
+        link: str,
+        can_publish: Callable[[], Awaitable[bool]] | None,
+    ) -> PublishResult:
         if not self.configured:
             raise RssError("rss_publisher_missing", 409, "RSS 发布 Bot 尚未配置")
         gate = self._gate()
@@ -76,6 +90,8 @@ class RssPublisher:
             if not self._initialized:
                 await self._bot.initialize()
                 self._initialized = True
+            if can_publish is not None and not await can_publish():
+                raise PublishDeferred
             gate.next_send_at = loop.time() + self.settings.rss_send_interval_seconds
             try:
                 message = await self._bot.send_message(

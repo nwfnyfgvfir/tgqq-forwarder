@@ -555,9 +555,11 @@ class FullBackupService:
             return
         journal = json.loads(journal_path.read_text(encoding="utf-8"))
         work = self._private(self.control / journal["work"])
+        archive = None
         if not journal.get("committed"):
-            for operation in reversed(journal["operations"]):
-                source, destination = (Path(item) for item in operation)
+            operations = journal["operations"]
+            while operations:
+                source, destination = (Path(item) for item in operations[-1])
                 if not (source.is_relative_to(self.root) and destination.is_relative_to(self.root)):
                     raise BackupError("还原恢复日志包含非法路径，已停止启动")
                 if destination.exists() and not source.exists():
@@ -565,15 +567,32 @@ class FullBackupService:
                     os.replace(destination, source)
                 elif destination.exists():
                     raise BackupError("还原恢复路径发生冲突，已停止启动")
+                operations.pop()
+                _json_write(journal_path, journal)
+        elif completion := journal.get("completion"):
+            # Finish the committed request before discarding its journal. Every step
+            # can be repeated after a crash without applying the archive again.
+            pending_path = self.control / "pending.json"
+            pending = completion["pending"]
+            archive = self._upload(pending["id"])
+            _json_write(self.control / "last-restore.json", completion["result"])
+            if (
+                pending_path.exists()
+                and json.loads(pending_path.read_text(encoding="utf-8")) == pending
+            ):
+                pending_path.unlink()
         try:
             journal_path.unlink()
             self.remove_private(work)
+            if archive is not None:
+                self.remove_private(archive)
+                self.remove_private(archive.with_suffix(".json"))
         except OSError:
             # Restored data is already committed (or fully rolled back). Housekeeping
             # must not report a failed restore or keep the old settings cache active.
             logger.warning("Restore completed; temporary backup cleanup will require a retry")
 
-    def _apply(self, archive: Path, manifest: dict, config: dict) -> None:
+    def _apply(self, archive: Path, manifest: dict, config: dict, *, completion: dict) -> None:
         work = self.control / ("restore-" + uuid4().hex)
         work.mkdir(mode=0o700)
         payload, old = work / "payload", work / "old"
@@ -609,6 +628,8 @@ class FullBackupService:
                     move(child, old / child.name)
             for child in sorted(data.iterdir()):
                 move(child, self.root / child.name)
+            completion["result"]["finished_at"] = datetime.now(UTC).isoformat()
+            journal["completion"] = completion
             journal["committed"] = True
             _json_write(journal_path, journal)
         except BaseException:
@@ -617,7 +638,6 @@ class FullBackupService:
             else:
                 self.remove_private(work)
             raise
-        self._recover()
 
     def apply_pending(self) -> bool:
         """Called only before any database, sender, or login session is opened."""
@@ -628,10 +648,12 @@ class FullBackupService:
         with DataDirectoryLock(self.root):
             return self._apply_pending_locked()
 
-    def recover_interrupted(self) -> None:
-        if (self.control / "journal.json").exists():
-            with DataDirectoryLock(self.root):
-                self._recover()
+    def recover_interrupted(self) -> bool:
+        if not (self.control / "journal.json").exists():
+            return False
+        with DataDirectoryLock(self.root):
+            self._recover()
+        return True
 
     def _apply_pending_locked(self) -> bool:
         recovering = (self.control / "journal.json").exists()
@@ -649,7 +671,20 @@ class FullBackupService:
             candidate = uuid4().hex
             self.create(rollback_id=candidate)
             rollback_id = candidate
-            self._apply(archive, manifest, config)
+            self._apply(
+                archive,
+                manifest,
+                config,
+                completion={
+                    "pending": pending,
+                    "result": {
+                        "status": "success",
+                        "message": "完整还原已完成",
+                        "rollback_id": rollback_id,
+                        "backup_created_at": manifest["created_at"],
+                    },
+                },
+            )
         except Exception as error:
             # Failed journal recovery must prevent opening a partially restored database.
             if (self.control / "journal.json").exists():
@@ -666,19 +701,7 @@ class FullBackupService:
             )
             pending_path.unlink(missing_ok=True)
             return recovering
-        _json_write(
-            self.control / "last-restore.json",
-            {
-                "status": "success",
-                "message": "完整还原已完成",
-                "rollback_id": rollback_id,
-                "finished_at": datetime.now(UTC).isoformat(),
-                "backup_created_at": manifest["created_at"],
-            },
-        )
-        pending_path.unlink(missing_ok=True)
-        self.remove_private(archive)
-        self.remove_private(archive.with_suffix(".json"))
+        self._recover()
         return True
 
     def rollback_archive(self, token: str) -> Path:

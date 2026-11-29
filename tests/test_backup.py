@@ -377,6 +377,52 @@ async def test_completed_restore_remains_successful_when_temporary_cleanup_fails
     assert not (service.control / "pending.json").exists()
 
 
+@pytest.mark.parametrize("after_status_write", [False, True])
+async def test_committed_restore_resumes_finalization_with_original_rollback(
+    populated, monkeypatch, after_status_write
+) -> None:
+    import app.backup as backup_module
+
+    class Interrupted(BaseException):
+        pass
+
+    config, service, db = populated
+    archive = service.create()
+    current = config.media_dir / "image.bin"
+    current.write_bytes(b"state before restore")
+    staged(service, archive)
+    await db.dispose()
+    write = backup_module._json_write
+
+    def interrupt_at_status(path, value):
+        if path.name == "last-restore.json":
+            if after_status_write:
+                write(path, value)
+            raise Interrupted
+        write(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup_module, "_json_write", interrupt_at_status)
+        with pytest.raises(Interrupted):
+            service.apply_pending()
+
+    assert current.read_bytes() == b"original media"
+    status = service.status()
+    assert status["pending_restore"]
+    [snapshot] = status["rollback_backups"]
+
+    restarted = FullBackupService(config, project_dir=service.project_dir)
+    assert restarted.recover_interrupted()
+    assert not restarted.apply_pending()
+    status = restarted.status()
+    assert not status["pending_restore"]
+    assert status["last_restore"]["status"] == "success"
+    assert status["last_restore"]["rollback_id"] == snapshot["id"]
+    assert status["rollback_backups"] == [snapshot]
+    with ZipFile(restarted.rollback_archive(snapshot["id"])) as bundle:
+        assert bundle.read("data/media/image.bin") == b"state before restore"
+
+
 async def test_running_service_lock_prevents_restore_and_staging_is_bound_to_owner(
     populated,
 ) -> None:

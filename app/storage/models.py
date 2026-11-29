@@ -286,6 +286,15 @@ class RssEntry(SQLModel, table=True):
     sent_at: datetime | None = Field(default=None, sa_column=Column(RssUTCDateTime()))
 
 
+class RssSeenEntry(SQLModel, table=True):
+    """Deduplication keys for RSS history removed by the retention policy."""
+
+    __tablename__ = "rss_seen_entry"
+
+    subscription_id: int = Field(foreign_key="rss_subscription.id", primary_key=True)
+    entry_key: str = Field(max_length=256, primary_key=True)
+
+
 class AppSetting(SQLModel, table=True):
     key: str = Field(primary_key=True, max_length=120)
     value: str = Field(sa_column=Column(Text, nullable=False))

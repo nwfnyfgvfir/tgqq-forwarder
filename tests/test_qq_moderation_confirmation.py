@@ -131,6 +131,33 @@ async def test_initial_safe_verdict_needs_no_confirmation_request():
     assert len(calls) == 1
 
 
+async def test_concurrent_qq_targets_share_the_same_moderation_request():
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def handle(request):
+        calls.append(request)
+        started.set()
+        await release.wait()
+        return verdict()
+
+    moderator = AIContentModerator(settings(), transport=httpx.MockTransport(handle))
+    tasks = [asyncio.create_task(moderator.check("Example article")) for _ in range(2)]
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await asyncio.sleep(0)
+        release.set()
+        decisions = await asyncio.wait_for(asyncio.gather(*tasks), timeout=1)
+        assert len(calls) == 1
+        assert decisions[0] == decisions[1] and not decisions[0].unavailable
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await moderator.close()
+
+
 @pytest.mark.parametrize("failure", ["http", "invalid", "timeout"])
 async def test_confirmation_failure_falls_back_without_caching_provisional_block(failure):
     calls = []

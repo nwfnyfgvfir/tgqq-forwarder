@@ -23,6 +23,7 @@ from app.telegram_user.accounts import TelegramAccountManager
 from app.web.server import MiniAppServer
 from app.weixin.service import WeixinService
 from app.worker.forward_queue import ForwardQueue
+from app.worker.history_cleanup import HistoryCleanupWorker
 from app.worker.media_cleanup import MediaCleanupWorker
 
 logger = logging.getLogger(__name__)
@@ -60,6 +61,7 @@ class ApplicationRuntime:
         self.media_cleanup = MediaCleanupWorker(self.settings)
         self.account_manager: TelegramAccountManager | None = None
         self.rss_service = RssService(self.db, self.settings)
+        self.history_cleanup = HistoryCleanupWorker(self.settings, self.rss_service)
         self.rss_worker = RssWorker(
             self.settings,
             self.rss_service,
@@ -107,6 +109,7 @@ class ApplicationRuntime:
         self.settings.validate_runtime_requirements()
         self.data_lock.acquire()
         await self.db.init()
+        await self.history_cleanup.start()
         if self.settings.qq_enabled:
             await self.qq_sender.start()
         else:
@@ -155,13 +158,16 @@ class ApplicationRuntime:
         logger.info("Stopping TGQQ Forwarder")
         await self.mini_app_server.stop()
         await self.rss_worker.stop()
+        await self.history_cleanup.stop()
         await self.admin_bot.stop()
+        if self.account_manager:
+            await self.account_manager.stop_receiving()
+        await self.media_cleanup.stop()
+        await self.forward_queue.stop()
         await self.weixin_service.stop()
         await self.telegram_delivery.stop()
         if self.account_manager:
             await self.account_manager.stop()
-        await self.media_cleanup.stop()
-        await self.forward_queue.stop()
         await self.delivery_router.close()
         if self.settings.qq_enabled:
             await self.qq_sender.stop()
@@ -170,7 +176,8 @@ class ApplicationRuntime:
 
 
 async def amain() -> None:
-    await asyncio.to_thread(FullBackupService(Settings()).recover_interrupted)
+    if await asyncio.to_thread(FullBackupService(Settings()).recover_interrupted):
+        clear_settings_cache()
     # No open database/session connections exist until the pending restore has completed.
     if await asyncio.to_thread(FullBackupService(get_settings()).apply_pending):
         clear_settings_cache()

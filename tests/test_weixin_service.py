@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 
@@ -11,6 +12,7 @@ from app.weixin.models import (
     WeixinContact,
     WeixinCredentials,
     WeixinError,
+    WeixinMissingToken,
     WeixinOutboundMessage,
     WeixinPending,
     WeixinSessionExpired,
@@ -705,3 +707,36 @@ async def test_pending_queue_drops_oldest_when_full(service, fake_client) -> Non
     queue = service._pending["wxid_friend"]
     assert len(queue) == 1
     assert queue[0].outbound.text == "second"
+
+
+@pytest.mark.parametrize("limit", [1, 5])
+async def test_flush_preserves_new_message_enqueued_while_sending(service, monkeypatch, limit):
+    service.settings.weixin_pending_send_enabled = True
+    service.settings.weixin_pending_send_max_per_contact = limit
+    contact = "wxid_friend"
+    old = WeixinOutboundMessage(target_user_id=contact, text="first")
+    new = WeixinOutboundMessage(target_user_id=contact, text="second")
+    with pytest.raises(WeixinPending):
+        await service.send(old)
+
+    sending = asyncio.Event()
+    release = asyncio.Event()
+
+    async def send_now(outbound):
+        if outbound is new:
+            raise WeixinMissingToken("temporary")
+        sending.set()
+        await release.wait()
+
+    monkeypatch.setattr(service, "_send_now", send_now)
+    flush = asyncio.create_task(service._flush_pending(contact))
+    try:
+        await asyncio.wait_for(sending.wait(), timeout=1)
+        with pytest.raises(WeixinPending):
+            await service.send(new)
+    finally:
+        release.set()
+        await asyncio.wait_for(flush, timeout=1)
+
+    assert service.pending_count() == 1
+    assert service._pending[contact][0].outbound is new
