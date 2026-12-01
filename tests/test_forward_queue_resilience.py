@@ -51,24 +51,22 @@ class FakeService:
     async def is_paused(self) -> bool:
         return False
 
+    async def delivery_skip_reason(self, rule):
+        return None
+
     async def matching_rules(self, message: TelegramForwardMessage):
         self.matcher_calls += 1
         if self.raise_on_match:
             raise RuntimeError("match boom")
         return self.rules
 
-    async def targets_for(self, rule):
-        return [
-            SimpleNamespace(
-                platform="qq",
-                target_type="group",
-                target_id="group-openid",
-                guild_id=None,
-                channel_id=None,
-                enabled=True,
-                label="qq group:group-openid",
-            )
-        ]
+    async def targets_by_rule(self, rules):
+        return {
+            rule.id: [
+                ForwardTarget(rule_id=rule.id, target_type="group", target_id="group-openid")
+            ]
+            for rule in rules
+        }
 
     async def add_forward_log(self, **kwargs):
         if self.raise_on_log:
@@ -191,14 +189,17 @@ async def test_slow_target_preserves_its_order_without_blocking_other_targets() 
     deliveries = {"qq-group": [], "telegram-chat": []}
 
     class MultiTargetService(FakeService):
-        async def targets_for(self, rule):
-            return [
-                ForwardTarget(rule_id=rule.id, target_type="group", target_id="qq-group"),
-                ForwardTarget(
-                    rule_id=rule.id, platform="telegram", target_type="chat",
-                    target_id="telegram-chat",
-                ),
-            ]
+        async def targets_by_rule(self, rules):
+            return {
+                rule.id: [
+                    ForwardTarget(rule_id=rule.id, target_type="group", target_id="qq-group"),
+                    ForwardTarget(
+                        rule_id=rule.id, platform="telegram", target_type="chat",
+                        target_id="telegram-chat",
+                    ),
+                ]
+                for rule in rules
+            }
 
     class Router:
         async def deliver(self, rule, message, text, target):

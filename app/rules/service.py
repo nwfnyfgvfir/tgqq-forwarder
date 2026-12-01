@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from sqlalchemy import select
+
 from app.platforms import TELEGRAM_TARGET_CHAT, TELEGRAM_TARGET_TYPES, Platform
 from app.rules.formatter import MessageFormatter
 from app.rules.keywords import (
@@ -20,11 +22,11 @@ from app.storage.models import (
     ForwardStatus,
     ForwardTarget,
     legacy_target,
-    utc_now,
 )
 from app.storage.repositories import LogRepository, RuleRepository, SettingRepository
 
 logger = logging.getLogger(__name__)
+_PAUSE_SETTING = "forwarding_paused"
 
 
 @dataclass(slots=True)
@@ -47,11 +49,31 @@ class ForwardRuleService:
 
     async def is_paused(self) -> bool:
         async with self.db.session() as session:
-            return await self.settings.get_bool(session, "forwarding_paused", default=False)
+            return await self.settings.get_bool(session, _PAUSE_SETTING)
 
     async def set_paused(self, paused: bool) -> None:
         async with self.db.session() as session:
-            await self.settings.set_bool(session, "forwarding_paused", paused)
+            await self.settings.set_bool(session, _PAUSE_SETTING, paused)
+
+    async def delivery_skip_reason(self, rule: ForwardRule) -> str | None:
+        stmt = select(
+            ForwardRule.enabled,
+            ForwardRule.created_at,
+            ForwardRule.updated_at,
+            self.settings.bool_expression(_PAUSE_SETTING),
+        ).where(ForwardRule.id == rule.id)
+        async with self.db.session() as session:
+            current = (await session.execute(stmt)).one_or_none()
+        if current is None:
+            return "转发规则已删除"
+        enabled, created_at, updated_at, paused = current
+        if paused:
+            return "转发已暂停"
+        if not enabled:
+            return "转发规则已停用"
+        if (created_at, updated_at) != (rule.created_at, rule.updated_at):
+            return "转发规则或目标已变更，排队投递已跳过"
+        return None
 
     async def matching_rules(self, message: TelegramForwardMessage) -> list[ForwardRule]:
         async with self.db.session() as session:
@@ -62,13 +84,8 @@ class ForwardRuleService:
         """规则的启用目标；旧规则没有目标行时按历史列合成一个，行为不变。"""
         if rule.id is None:
             return [legacy_target(rule)]
-        async with self.db.session() as session:
-            rows = await self.rules.list_targets(session, [int(rule.id)])
-        enabled = [row for row in rows if row.enabled]
-        if enabled:
-            return enabled
-        # 目标行全部被停用时不回退到历史列，避免「停用」被静默绕过。
-        return [] if rows else [legacy_target(rule)]
+        grouped = await self.targets_by_rule([rule])
+        return [target for target in grouped[rule.id] if target.enabled]
 
     async def target_rows(self, rule_id: int) -> list[ForwardTarget]:
         """规则的全部目标行（含停用），用于后台展示；空列表表示仍是旧单目标规则。"""
@@ -140,7 +157,6 @@ class ForwardRuleService:
             pattern_changed = primary.text_include_regex != merged_pattern
             if pattern_changed:
                 primary.text_include_regex = merged_pattern
-                primary.updated_at = utc_now()
                 session.add(primary)
 
             removed_duplicate_count = 0

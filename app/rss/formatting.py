@@ -8,6 +8,7 @@ from string import Formatter
 
 from app.rss.errors import RssError
 from app.rss.schemas import template_fields, validate_template
+from app.telegram_outbound.text import utf16_units
 
 BLANK_LINES = re.compile(r"\n{3,}")
 PARAGRAPHS = re.compile(r"\n{2,}")
@@ -186,10 +187,6 @@ def render_entry(config, entry, feed_title: str | None = None) -> str:
         text = f"{text}\n\n{entry.link}".strip()
     # 占位符为空（如无发布时间）时不留空行。
     return fit_message(BLANK_LINES.sub("\n\n", text), entry.link)
-
-
-def utf16_units(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2
 
 
 def _cut(text: str, budget: int) -> str:

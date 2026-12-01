@@ -557,14 +557,16 @@ class RssWorker:
             await self._send_one(subscription_id, entry_id)
 
     async def _send_one(self, subscription_id: int, entry_id: int) -> None:
+        if not self.settings.rss_enabled:
+            return
+        # 翻译与不同订阅的发布并行，发送锁只覆盖限流与投递。
+        prepared = await self._translate_pending(subscription_id, entry_id)
         async with self._send_lock:
             delay = self._next_send_at - asyncio.get_running_loop().time()
             if delay > 0:
                 await asyncio.sleep(delay)
             if not self.settings.rss_enabled:
                 return
-            # 翻译在 DB 锁外进行，写回前复查条目仍为 pending；失败不影响发布。
-            await self._translate_pending(subscription_id, entry_id)
             # 短锁读条目并原子占用：订阅被删/禁用、entry 被删或不再 pending 时跳过，
             # 不发送、不报错、不复活旧状态。
             async with (
@@ -582,6 +584,13 @@ class RssWorker:
                 ):
                     return
                 if entry.next_retry_at is not None and entry.next_retry_at > utc_now():
+                    return
+                if self.settings.rss_translate_enabled and (
+                    prepared is None
+                    or not self._same_feed(sub, prepared)
+                    or translation_policy(sub) != translation_policy(prepared)
+                ):
+                    # 等待发送期间改了翻译配置，下一轮按新配置准备。
                     return
                 # 发送前复查当前关键词：pending 可能来自旧关键词队列或「重试失败」，
                 # 关键词改过之后不能把不再命中的条目发出去。
@@ -694,35 +703,42 @@ class RssWorker:
             raise PublishDeferred
         return await self.publisher.send(sub.tg_chat_id, text, entry.link)
 
-    async def _translate_pending(self, subscription_id: int, entry_id: int) -> None:
-        """锁外翻译 title/summary 并短事务写回；失败或条目状态变化则按原文发布。"""
+    async def _translate_pending(
+        self, subscription_id: int, entry_id: int
+    ) -> RssSubscription | None:
+        """翻译后短事务写回，返回准备阶段的订阅配置供投递前复查。"""
         if not self.settings.rss_translate_enabled:
-            return
+            return None
         async with (
             self.service.subscription_lock(subscription_id),
             self.service.db.session() as session,
         ):
             sub = await session.get(RssSubscription, subscription_id)
             entry = await session.get(RssEntry, entry_id)
-            if sub is None or not sub.enabled or not sub.translate:
-                return
+            if sub is None or not sub.enabled:
+                return None
             if (
                 entry is None or entry.subscription_id != subscription_id
                 or entry.status != "pending"
             ):
-                return
+                return None
             if entry.next_retry_at is not None and entry.next_retry_at > utc_now():
-                return
+                return None
             # 已缓存译文（含「已是中文」的检测结果）不重复请求。
-            if entry.detected_language or entry.translated_title or entry.translated_summary:
-                return
+            if (
+                not sub.translate
+                or entry.detected_language
+                or entry.translated_title
+                or entry.translated_summary
+            ):
+                return sub
             fields = self._translation_fields(entry.title, entry.summary, sub.message_template)
             policy = translation_policy(sub)
         if not fields:
-            return
+            return sub
         result = await self._translate_fields(fields, detection_mode=sub.translation_detection)
         if result is None:
-            return
+            return sub
         detected, values = result
         async with (
             self.service.subscription_lock(subscription_id),
@@ -730,15 +746,22 @@ class RssWorker:
         ):
             stored = await session.get(RssEntry, entry_id)
             current = await session.get(RssSubscription, subscription_id)
-            if current is None or not current.enabled or policy != translation_policy(current):
-                return
-            if stored is None or stored.status != "pending":
-                return
+            if not self._same_feed(current, sub) or policy != translation_policy(current):
+                return sub
+            if (
+                stored is None
+                or stored.status != "pending"
+                or stored.subscription_id != subscription_id
+                or stored.entry_key != entry.entry_key
+                or stored.created_at != entry.created_at
+            ):
+                return sub
             if stored.detected_language or stored.translated_title or stored.translated_summary:
-                return
+                return sub
             stored.detected_language = detected
             stored.translated_title = values.get("title")
             stored.translated_summary = values.get("summary")
+        return sub
 
     @staticmethod
     def _translation_fields(

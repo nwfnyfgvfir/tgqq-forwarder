@@ -636,10 +636,12 @@ class WeixinService:
 
     async def send(self, outbound: WeixinOutboundMessage) -> None:
         """发送消息；token 失效且开启了挂起补发时，消息会排队等 token 刷新。"""
+        max_chars = max(50, int(self.settings.weixin_max_text_chars))
+        message = PendingWeixinMessage(outbound, split_text(outbound.text, max_chars))
         try:
-            await self._send_now(outbound)
+            await self._send_now(message)
         except (WeixinMissingToken, WeixinApiError) as exc:
-            if self._can_park(exc) and self._queue_pending(outbound):
+            if self._can_park(exc) and self._queue_pending(message):
                 raise WeixinPending(
                     f"微信 token 暂不可用，消息已挂起，等对方发消息后自动补发：{exc}"
                 ) from exc
@@ -652,9 +654,10 @@ class WeixinService:
             return True
         return isinstance(exc, WeixinApiError) and exc.errcode == PREPARE_FAILED_ERRCODE
 
-    async def _send_now(self, outbound: WeixinOutboundMessage) -> None:
+    async def _send_now(self, message: PendingWeixinMessage) -> None:
         if not self.logged_in or self.client is None:
             raise WeixinError("微信未登录，无法发送消息")
+        outbound = message.outbound
         target_user_id = (outbound.target_user_id or "").strip()
         if not target_user_id:
             raise WeixinError("微信目标用户为空")
@@ -665,10 +668,8 @@ class WeixinService:
                 "才能回复他（收到消息后会自动缓存）"
             )
 
-        text = (outbound.text or "").strip()
-        max_chars = max(50, int(self.settings.weixin_max_text_chars))
         delivered = False
-        for chunk in split_text(text, max_chars):
+        for chunk in message.text_chunks[message.next_text_chunk :]:
             await self._send_items(
                 to_user_id=target_user_id,
                 item_list=[build_text_item(chunk)],
@@ -677,6 +678,7 @@ class WeixinService:
                 # 前面已经有内容发出去了，说明 token 没问题，失败更可能是限流/内容问题。
                 mark_stale=not delivered,
             )
+            message.next_text_chunk += 1
             delivered = True
 
         media_paths = [path for path in outbound.media_paths if path and Path(path).exists()]
@@ -819,11 +821,11 @@ class WeixinService:
 
     # ---------------------------------------------------------------- 挂起补发
 
-    def _queue_pending(self, outbound: WeixinOutboundMessage) -> bool:
+    def _queue_pending(self, message: PendingWeixinMessage) -> bool:
         """token 失效时把消息挂起，等对方下次发消息（token 刷新）后补发。"""
         if not self.settings.weixin_pending_send_enabled:
             return False
-        user_id = (outbound.target_user_id or "").strip()
+        user_id = (message.outbound.target_user_id or "").strip()
         if not user_id:
             return False
         limit = max(1, int(self.settings.weixin_pending_send_max_per_contact))
@@ -836,7 +838,8 @@ class WeixinService:
                 user_id,
                 (dropped.outbound.text or "")[:40],
             )
-        queue.append(PendingWeixinMessage(outbound=outbound))
+        message.created_at = time.time()
+        queue.append(message)
         logger.info(
             "Queued Weixin message until token refresh user=%s pending=%s", user_id, len(queue)
         )
@@ -864,7 +867,7 @@ class WeixinService:
                     continue
                 item.attempts += 1
                 try:
-                    await self._send_now(item.outbound)
+                    await self._send_now(item)
                 except (WeixinSessionExpired, WeixinMissingToken):
                     break
                 except WeixinApiError as exc:

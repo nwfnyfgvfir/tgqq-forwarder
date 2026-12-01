@@ -110,16 +110,17 @@ class ForwardQueue:
         self._task = asyncio.create_task(self._run_supervisor(), name="forward-queue")
         logger.info("Forward queue started")
 
-    async def stop(self) -> None:
+    async def stop(self, *, deadline: float | None = None) -> None:
         self._accepting = False
         task = self._task
         if task is None:
             return
         try:
             if self.size:
-                await asyncio.wait_for(
-                    self.queue.join(), timeout=self.settings.forward_drain_timeout_seconds
-                )
+                timeout = self.settings.forward_drain_timeout_seconds
+                if deadline is not None:
+                    timeout = max(0.0, deadline - asyncio.get_running_loop().time())
+                await asyncio.wait_for(self.queue.join(), timeout=timeout)
         except TimeoutError:
             logger.warning("Forward queue shutdown deadline reached")
         finally:
@@ -212,10 +213,9 @@ class ForwardQueue:
             delivery = pending.popleft()
             batch = delivery.batch
             try:
-                if not await self.service.is_paused():
-                    await self._deliver_one(
-                        delivery.rule, batch.message, delivery.text, delivery.target
-                    )
+                await self._deliver_one(
+                    delivery.rule, batch.message, delivery.text, delivery.target
+                )
             except Exception as exc:
                 batch.failed = True
                 self._record_error(batch.message, exc)
@@ -327,13 +327,14 @@ class ForwardQueue:
             )
             return False
 
+        targets_by_rule = await self.service.targets_by_rule(rules)
         deliveries = []
         for rule in rules:
-            forwarded_text = self.service.formatter.format(rule, message)
-            targets = await self.service.targets_for(rule)
+            targets = [target for target in targets_by_rule[rule.id] if target.enabled]
             if not targets:
                 logger.info("Rule %s has no enabled target; skip", rule.id)
                 continue
+            forwarded_text = self.service.formatter.format(rule, message)
             deliveries.extend((rule, forwarded_text, target) for target in targets)
         if not deliveries:
             return False
@@ -374,20 +375,17 @@ class ForwardQueue:
         target: ForwardTarget,
     ) -> None:
         """单个目标失败不影响其它目标，每个目标单独记一条日志。"""
-        if self._is_echo_target(message, target):
-            logger.info(
-                "Skip forwarding %s message %s back to its own chat %s by rule %s",
-                message.source_platform,
-                message.message_id,
-                message.chat_id,
-                rule.id,
-            )
+        skip_reason = await self.service.delivery_skip_reason(rule)
+        if skip_reason is None and self._is_echo_target(message, target):
+            skip_reason = "目标与来源是同一个会话，已跳过以避免回环"
+        if skip_reason:
+            logger.info("Skip forwarding by rule %s to %s: %s", rule.id, target.label, skip_reason)
             await self._safe_add_forward_log(
                 rule=rule,
                 message=message,
                 status=ForwardStatus.SKIPPED,
                 forwarded_text=forwarded_text,
-                error_message="目标与来源是同一个会话，已跳过以避免回环",
+                error_message=skip_reason,
                 target=target,
             )
             return

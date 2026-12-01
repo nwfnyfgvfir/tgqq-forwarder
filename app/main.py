@@ -160,10 +160,11 @@ class ApplicationRuntime:
         await self.rss_worker.stop()
         await self.history_cleanup.stop()
         await self.admin_bot.stop()
+        deadline = asyncio.get_running_loop().time() + self.settings.forward_drain_timeout_seconds
         if self.account_manager:
-            await self.account_manager.stop_receiving()
+            await self.account_manager.stop_receiving(deadline=deadline)
         await self.media_cleanup.stop()
-        await self.forward_queue.stop()
+        await self.forward_queue.stop(deadline=deadline)
         await self.weixin_service.stop()
         await self.telegram_delivery.stop()
         if self.account_manager:

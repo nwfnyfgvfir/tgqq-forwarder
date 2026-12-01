@@ -90,6 +90,10 @@ class RuleRepository:
             )
             session.add(row)
             rows.append(row)
+        # 排队任务使用规则版本校验，目标的变更必须在同一事务内更新版本。
+        rule = await self.get_rule(session, rule_id)
+        if rule is not None:
+            rule.updated_at = _now()
         if rows:
             await session.flush()
         return rows
@@ -187,8 +191,12 @@ class SettingRepository:
         session.add(setting)
 
     async def get_bool(self, session: AsyncSession, key: str, default: bool = False) -> bool:
-        value = await self.get(session, key, "true" if default else "false")
-        return str(value).lower() in {"1", "true", "yes", "on"}
+        return bool(await session.scalar(select(self.bool_expression(key, default))))
+
+    @staticmethod
+    def bool_expression(key: str, default: bool = False):
+        value = select(AppSetting.value).where(AppSetting.key == key).scalar_subquery()
+        return func.coalesce(func.lower(value).in_(("1", "true", "yes", "on")), default)
 
     async def set_bool(self, session: AsyncSession, key: str, value: bool) -> None:
         await self.set(session, key, "true" if value else "false")

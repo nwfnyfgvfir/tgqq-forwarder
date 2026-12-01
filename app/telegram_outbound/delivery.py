@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from telegram import Bot, LinkPreviewOptions
+from telegram.constants import MessageLimit
 from telegram.request import HTTPXRequest
 from telethon.tl.types import DocumentAttributeFilename
 
@@ -28,14 +29,14 @@ from app.platforms import TELEGRAM_TARGET_BOT, TELEGRAM_TARGET_CHAT
 from app.rules.models import TelegramForwardMessage
 from app.storage.models import ForwardTarget
 from app.telegram_outbound.registry import SentMessageRegistry
+from app.telegram_outbound.text import split_message_text, utf16_units
 from app.telegram_user.accounts import TelegramAccountManager
 
 logger = logging.getLogger(__name__)
 
 SAVED_MESSAGE_ALIASES = {"me", "self", "saved", "saved_messages", "savedmessages"}
 _NUMERIC_ID_RE = re.compile(r"^-?\d+$")
-# Telegram 单条媒体说明（caption）上限；超长必须先单独发文本。
-MAX_CAPTION_LENGTH = 1024
+MAX_CAPTION_LENGTH = MessageLimit.CAPTION_LENGTH
 
 
 class TelegramDeliveryError(Exception):
@@ -139,23 +140,18 @@ class TelegramUserSender:
                 self._remember(await request)
 
         media = _existing_media(message)
-        if media:
-            caption = text or None
-            if caption is not None and len(caption) > MAX_CAPTION_LENGTH:
-                # Telegram caption 有 1024 字上限，超长时正文单独发一条。
+        caption = text or None
+        if not media or utf16_units(text) > MAX_CAPTION_LENGTH:
+            for chunk in split_message_text(text):
                 await send_tracked(
-                    client.send_message(entity, text, parse_mode=None, link_preview=False), text
+                    client.send_message(entity, chunk, parse_mode=None, link_preview=False), chunk
                 )
-                caption = None
-            for path, kind, filename in media:
-                await send_tracked(
-                    self._send_file(client, entity, path, kind, caption, filename), caption
-                )
-                caption = None
-            return
-        await send_tracked(
-            client.send_message(entity, text, parse_mode=None, link_preview=False), text
-        )
+            caption = None
+        for path, kind, filename in media:
+            await send_tracked(
+                self._send_file(client, entity, path, kind, caption, filename), caption
+            )
+            caption = None
 
     @staticmethod
     async def _send_file(
@@ -226,33 +222,21 @@ class TelegramBotSender:
         bot = await self._ensure_bot()
         chat_id = _bot_chat_ref(target.target_id)
         media = _existing_media(message)
-        if media:
-            caption = text
-            if len(caption) > MAX_CAPTION_LENGTH:
+        caption = text
+        if not media or utf16_units(text) > MAX_CAPTION_LENGTH:
+            for chunk in split_message_text(text or "[空消息]"):
                 sent = await bot.send_message(
                     chat_id=chat_id,
-                    text=caption,
+                    text=chunk,
                     parse_mode=None,
                     link_preview_options=LinkPreviewOptions(is_disabled=True),
                 )
                 self._remember(sent)
-                caption = ""
-            first_path, first_kind, first_name = media[0]
-            sent = await self._send_media(
-                bot, chat_id, first_path, first_kind, caption, first_name
-            )
+            caption = ""
+        for path, kind, filename in media:
+            sent = await self._send_media(bot, chat_id, path, kind, caption, filename)
             self._remember(sent)
-            for path, kind, filename in media[1:]:
-                sent = await self._send_media(bot, chat_id, path, kind, "", filename)
-                self._remember(sent)
-            return
-        sent = await bot.send_message(
-            chat_id=chat_id,
-            text=text or "[空消息]",
-            parse_mode=None,
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
-        )
-        self._remember(sent)
+            caption = ""
 
     async def _send_media(
         self,

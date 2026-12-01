@@ -680,6 +680,46 @@ async def test_parked_message_flushes_after_new_inbound_token(
     assert fake_client.sent[0]["item_list"][0]["text_item"]["text"] == "补发我"
 
 
+async def test_parked_long_message_retries_only_unconfirmed_chunks(
+    service, fake_client, monkeypatch, tmp_path
+) -> None:
+    service.settings.weixin_pending_send_enabled = True
+    service.settings.weixin_max_text_chars = 50
+    contact = "wxid_friend"
+    service.state.context_tokens[contact] = "old-token"
+    path = tmp_path / "photo.jpg"
+    path.write_bytes(b"photo")
+    chunks = ["甲" * 50, "乙" * 50, "丙" * 50]
+    attempts = []
+    send_message = fake_client.send_message
+
+    async def send_chunk(*, item_list, context_token, **kwargs):
+        chunk = item_list[0].get("text_item", {}).get("text")
+        attempts.append(chunk)
+        if chunk == chunks[1] and context_token == "old-token":
+            raise WeixinApiError("prepare failed", errcode=-2)
+        return await send_message(item_list=item_list, context_token=context_token, **kwargs)
+
+    monkeypatch.setattr(fake_client, "send_message", send_chunk)
+    with pytest.raises(WeixinPending):
+        await service.send(
+            WeixinOutboundMessage(
+                target_user_id=contact, text="".join(chunks),
+                media_paths=[path], media_types=["photo"],
+            )
+        )
+    await service._flush_pending(contact)
+    assert service.pending_count() == 1
+
+    service.state.context_tokens[contact] = "fresh-token"
+    await service._flush_pending(contact)
+
+    assert attempts == [chunks[0], chunks[1], chunks[1], chunks[1], chunks[2], None]
+    assert service.pending_count() == 0
+    assert service.status().outbound_total == 1
+    assert [item["item_list"][0]["type"] for item in fake_client.sent] == [1, 1, 1, 2]
+
+
 async def test_pending_message_expires_after_ttl(service, fake_client) -> None:
     service.settings.weixin_pending_send_enabled = True
     service.settings.weixin_pending_send_ttl_seconds = 1
@@ -722,8 +762,8 @@ async def test_flush_preserves_new_message_enqueued_while_sending(service, monke
     sending = asyncio.Event()
     release = asyncio.Event()
 
-    async def send_now(outbound):
-        if outbound is new:
+    async def send_now(message):
+        if message.outbound is new:
             raise WeixinMissingToken("temporary")
         sending.set()
         await release.wait()

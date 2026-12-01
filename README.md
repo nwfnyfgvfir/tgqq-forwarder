@@ -367,7 +367,7 @@ WEIXIN_SEND_MEDIA=true
 WEIXIN_MAX_MEDIA_MB=20
 ```
 
-转发默认同时处理最多 4 个目标，同一目标 ID 按消息入队顺序发送。`FORWARD_QUEUE_SIZE` 统计等待和投递中的来源消息，达到上限会记录丢弃。正常停机默认等待队列排空最多 10 秒。提高 `FORWARD_DRAIN_TIMEOUT_SECONDS` 时，请给 Docker 的 `TGQQ_STOP_GRACE_PERIOD` 留出额外的通道关闭时间。
+转发默认同时处理最多 4 个目标，同一目标 ID 按消息入队顺序发送。`FORWARD_QUEUE_SIZE` 统计等待和投递中的来源消息，达到上限会记录丢弃。规则保存、停用或删除后，按旧版本排队的投递会记为 `skipped`。正常停机默认共用 10 秒等待 Telegram 已接收的消息处理完成、合并相册并排空转发队列。提高 `FORWARD_DRAIN_TIMEOUT_SECONDS` 时，请给 Docker 的 `TGQQ_STOP_GRACE_PERIOD` 留出额外的通道关闭时间。
 
 ## 个人微信（扫码登录）
 
@@ -379,7 +379,7 @@ WEIXIN_MAX_MEDIA_MB=20
 
 打开 `WEIXIN_PENDING_SEND_ENABLED=true` 后，发送失败的消息不会被丢弃，而是**挂起等待**：
 
-- 对方下次发消息 → token 刷新 → 立刻自动补发（按原顺序）
+- 对方下次发消息 → token 刷新 → 立刻自动补发（按原顺序）。长文本从尚未确认送达的段落继续发送。
 - 后台每 `WEIXIN_PENDING_SEND_RETRY_SECONDS` 秒也会再试一次（覆盖「只是限流」的情况）
 - 最多等 `WEIXIN_PENDING_SEND_TTL_SECONDS`（默认 1 小时），每个联系人最多挂起 `WEIXIN_PENDING_SEND_MAX_PER_CONTACT` 条，超出丢最旧的
 - 挂起的消息在日志里状态是 `pending`（页面显示「挂起」），不算失败；系统页能看到当前挂起条数

@@ -105,6 +105,8 @@ class PendingWeixinMessage:
     """等待 token 刷新后补发的出站消息。"""
 
     outbound: WeixinOutboundMessage
+    text_chunks: list[str]
+    next_text_chunk: int = 0
     created_at: float = field(default_factory=time.time)
     attempts: int = 0
 

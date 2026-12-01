@@ -87,7 +87,8 @@ class SentMessageRegistry:
         """在未知消息 ID 时，仅匹配同一账号和会话中的提前到达的回执。"""
         now = time.monotonic()
         self._prune_outgoing(now)
-        key = (account_id, chat_id, text or "", next(self._outgoing_ids))
+        # 提前到达的更新可能省略分段时保留的边界空白。
+        key = (account_id, chat_id, (text or "").strip(), next(self._outgoing_ids))
         self._outgoing[key] = now
         while len(self._outgoing) > self._max_entries:
             self._outgoing.popitem(last=False)
@@ -99,7 +100,7 @@ class SentMessageRegistry:
     def consume_outgoing(self, account_id: str, chat_id: int | None, text: str | None) -> bool:
         """命中则删除该条登记，保证一条登记最多只吞掉一条消息。"""
         self._prune_outgoing(time.monotonic())
-        scope = (account_id, chat_id, text or "")
+        scope = (account_id, chat_id, (text or "").strip())
         key = next((key for key in self._outgoing if key[:3] == scope), None)
         if key is None:
             return False

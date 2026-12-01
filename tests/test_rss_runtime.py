@@ -169,9 +169,10 @@ async def runtime_context(tmp_path, monkeypatch):
                 events.append(label + ":start")
                 self.started = True
 
-            async def stop(self):
+            async def stop(self, *, deadline=None):
                 events.append(label + ":stop")
                 self.started = False
+                self.stop_deadline = deadline
 
             async def enqueue(self, *args):
                 pytest.fail("RSS 不应进入转发队列")
@@ -187,8 +188,9 @@ async def runtime_context(tmp_path, monkeypatch):
     class StubAccountManager(component("accounts")):
         connected = True
 
-        async def stop_receiving(self):
+        async def stop_receiving(self, *, deadline):
             events.append("accounts:stop_receiving")
+            self.receiving_deadline = deadline
 
         def is_any_connected(self):
             return self.started and self.connected
@@ -367,6 +369,7 @@ async def test_runtime_start_stop_order_and_dynamic_can_publish(runtime_context)
     runtime.account_manager = manager
     assert await runtime.rss_worker.can_publish() is True
     await runtime.stop()
+    assert runtime.forward_queue.stop_deadline == manager.receiving_deadline
     assert context.events[9:] == [
         "miniapp:stop", "rss:stop", "publisher:stop", "fetcher:close", "admin:stop",
         "accounts:stop_receiving", "cleanup:stop", "queue:stop", "accounts:stop", "qq:stop",

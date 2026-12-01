@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from telegram.constants import MessageLimit
 
 from app.channels.router import DeliveryError, DeliveryRouter
 from app.config import Settings
@@ -17,6 +18,7 @@ from app.telegram_outbound.delivery import (
     TelegramUserSender,
 )
 from app.telegram_outbound.registry import SentMessageRegistry
+from app.telegram_outbound.text import utf16_units
 from app.worker.forward_queue import ForwardQueue
 
 
@@ -80,11 +82,15 @@ class FakeTelethonClient:
 
     async def send_message(self, entity, text, **kwargs):
         self.messages.append((entity, text, kwargs))
-        return FakeSentMessage(entity if isinstance(entity, int) else -1001, 11)
+        return FakeSentMessage(entity if isinstance(entity, int) else -1001, self._message_id)
 
     async def send_file(self, entity, path, **kwargs):
         self.files.append((entity, path, kwargs))
-        return FakeSentMessage(entity if isinstance(entity, int) else -1001, 12)
+        return FakeSentMessage(entity if isinstance(entity, int) else -1001, self._message_id)
+
+    @property
+    def _message_id(self):
+        return 10 + len(self.messages) + len(self.files)
 
 
 class FakeListener:
@@ -121,19 +127,19 @@ class FakeBot:
     async def send_message(self, **kwargs):
         self.calls.append(("message", kwargs))
         return SimpleNamespace(
-            chat=SimpleNamespace(id=kwargs["chat_id"]), message_id=21
+            chat=SimpleNamespace(id=kwargs["chat_id"]), message_id=20 + len(self.calls)
         )
 
     async def send_photo(self, **kwargs):
         self.calls.append(("photo", kwargs))
         return SimpleNamespace(
-            chat=SimpleNamespace(id=kwargs["chat_id"]), message_id=22
+            chat=SimpleNamespace(id=kwargs["chat_id"]), message_id=20 + len(self.calls)
         )
 
     async def send_document(self, **kwargs):
         self.calls.append(("document", kwargs))
         return SimpleNamespace(
-            chat=SimpleNamespace(id=kwargs["chat_id"]), message_id=23
+            chat=SimpleNamespace(id=kwargs["chat_id"]), message_id=20 + len(self.calls)
         )
 
 
@@ -159,7 +165,7 @@ def test_registry_ignores_missing_values() -> None:
 
 def test_registry_consumes_outgoing_text_once() -> None:
     registry = SentMessageRegistry()
-    with registry.track_outgoing("main", -1001, "hi"):
+    with registry.track_outgoing("main", -1001, "hi\n"):
         assert not registry.consume_outgoing("other-account", -1001, "hi")
         assert not registry.consume_outgoing("main", -1002, "hi")
         assert registry.consume_outgoing("main", -1001, "hi")
@@ -298,6 +304,51 @@ async def test_bot_sender_splits_long_caption(tmp_path: Path) -> None:
     assert bot.calls[1][1]["caption"] is None
 
 
+@pytest.mark.parametrize("target_type", [TELEGRAM_TARGET_CHAT, TELEGRAM_TARGET_BOT])
+@pytest.mark.parametrize("with_media", [False, True])
+async def test_telegram_splits_long_body_and_remembers_every_part(
+    tmp_path, target_type, with_media
+) -> None:
+    registry = SentMessageRegistry()
+    chat_id = -1001
+    target = telegram_target(str(chat_id), target_type=target_type)
+    first_paragraph = "甲" * 3500 + "\n"
+    text = first_paragraph + "乙" + "🙂" * 2050 + "尾"
+    message = make_message()
+    if with_media:
+        path = tmp_path / "a.png"
+        path.write_bytes(b"photo")
+        message = make_message(media_type="photo", media_path=path, media_paths=[path])
+
+    if target_type == TELEGRAM_TARGET_CHAT:
+        class Client(FakeTelethonClient):
+            async def send_message(self, entity, text, **kwargs):
+                assert registry.consume_outgoing("main", chat_id, text.strip())
+                return await super().send_message(entity, text, **kwargs)
+
+        client = Client()
+        manager = FakeAccountManager(FakeListener(client))
+        sender = TelegramUserSender(make_settings(), lambda: manager, registry)
+        await sender.send(target, message, text)
+        chunks = [chunk for _, chunk, _ in client.messages]
+        assert len(client.files) == int(with_media)
+        start_id = 11
+    else:
+        bot = FakeBot()
+        await TelegramBotSender(make_settings(), registry, bot=bot).send(target, message, text)
+        chunks = [kwargs["text"] for kind, kwargs in bot.calls if kind == "message"]
+        assert [kind for kind, _ in bot.calls] == ["message"] * len(chunks) + (
+            ["photo"] if with_media else []
+        )
+        start_id = 21
+
+    assert len(chunks) == 3 and chunks[0] == first_paragraph
+    assert "".join(chunks) == text
+    assert all(utf16_units(chunk) <= MessageLimit.MAX_TEXT_LENGTH for chunk in chunks)
+    for message_id in range(start_id, start_id + len(chunks) + int(with_media)):
+        assert registry.is_recent(chat_id, message_id)
+
+
 async def test_user_sender_requires_connected_account() -> None:
     sender = TelegramUserSender(
         make_settings(), lambda: FakeAccountManager(None), SentMessageRegistry()
@@ -410,11 +461,14 @@ class _FakeRuleService:
     async def is_paused(self) -> bool:
         return False
 
+    async def delivery_skip_reason(self, rule):
+        return None
+
     async def matching_rules(self, message):
         return [self.rule]
 
-    async def targets_for(self, rule):
-        return self.targets
+    async def targets_by_rule(self, rules):
+        return {self.rule.id: self.targets}
 
     async def add_forward_log(self, **kwargs) -> None:
         self.log_calls.append(kwargs)

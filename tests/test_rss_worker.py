@@ -774,6 +774,79 @@ async def test_concurrent_job_does_not_recover_inflight_sending(context) -> None
     assert (await service.list_entries(sub["id"]))[0]["attempts"] == 1
 
 
+async def test_slow_translation_allows_other_subscription_to_publish(context) -> None:
+    _, settings, _, publisher, service, worker = context
+    settings.rss_translate_enabled = True
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def translate(texts, **kwargs):
+        entered.set()
+        await release.wait()
+        return [
+            SimpleNamespace(language="en", text="译文", skipped=False, error=None) for _ in texts
+        ]
+
+    worker.translator = SimpleNamespace(translate=translate)
+    slow = await service.create_subscription(
+        payload(name="带翻译", initial_policy="latest", initial_count=1)
+    )
+    fast = await service.create_subscription(
+        payload(
+            name="原文", tg_chat_id="-100234", initial_policy="latest", initial_count=1,
+            translate=False,
+        )
+    )
+    slow_job = asyncio.create_task(worker.process_subscription(slow["id"]))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        await asyncio.wait_for(worker.process_subscription(fast["id"]), timeout=1)
+        assert [call[0] for call in publisher.calls] == ["-100234"]
+    finally:
+        release.set()
+        await asyncio.wait_for(slow_job, timeout=1)
+
+    assert [call[0] for call in publisher.calls] == ["-100234", "-100123"]
+    assert "译文" in publisher.calls[-1][1]
+
+
+async def test_translation_policy_change_while_waiting_to_send_defers(context, monkeypatch) -> None:
+    _, settings, _, publisher, service, worker = context
+    settings.rss_translate_enabled = True
+    prepared = asyncio.Event()
+
+    async def translate(texts, *, detection_mode, **kwargs):
+        return [
+            SimpleNamespace(language="en", text=f"{detection_mode} 译文", skipped=False, error=None)
+            for _ in texts
+        ]
+
+    worker.translator = SimpleNamespace(translate=translate)
+    prepare = worker._translate_pending
+
+    async def observe_preparation(subscription_id, entry_id):
+        result = await prepare(subscription_id, entry_id)
+        prepared.set()
+        return result
+
+    monkeypatch.setattr(worker, "_translate_pending", observe_preparation)
+    sub = await service.create_subscription(payload(initial_policy="latest", initial_count=1))
+    async with worker._send_lock:
+        await worker.trigger_check(sub["id"])
+        task = worker._jobs[sub["id"]]
+        await asyncio.wait_for(prepared.wait(), timeout=1)
+        await service.update_subscription(
+            sub["id"], payload(initial_policy="latest", initial_count=1, translation_detection="ai")
+        )
+    await asyncio.wait_for(task, timeout=1)
+    assert publisher.calls == []
+    row = (await service.list_entries(sub["id"]))[0]
+    assert row["status"] == "pending" and row["attempts"] == 0
+
+    await worker.process_subscription(sub["id"])
+    assert len(publisher.calls) == 1 and "ai 译文" in publisher.calls[0][1]
+
+
 @pytest.mark.parametrize(
     "error, expected",
     [

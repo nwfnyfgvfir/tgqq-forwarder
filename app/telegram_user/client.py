@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
@@ -51,6 +52,7 @@ class TelegramUserListener:
         )
         self.dialogs = DialogCache(self.client)
         self._started = False
+        self._receiving_tasks: set[asyncio.Task] = set()
         self.account_user_id: int | None = None
         self.account_username: str | None = None
         self.is_authorized = False
@@ -84,10 +86,27 @@ class TelegramUserListener:
             self.account_user_id,
         )
 
-    async def stop_receiving(self) -> None:
+    async def stop_receiving(self, *, deadline: float | None = None) -> None:
         if self._started:
             self._started = False
             self.client.remove_event_handler(self._handle_new_message)
+            self.album_buffer.cancel_timers()
+        if self._receiving_tasks:
+            loop = asyncio.get_running_loop()
+            if deadline is None:
+                deadline = loop.time() + self.settings.forward_drain_timeout_seconds
+            _, unfinished = await asyncio.wait(
+                self._receiving_tasks, timeout=max(0.0, deadline - loop.time())
+            )
+            if unfinished:
+                self._receiving_tasks.difference_update(unfinished)
+                for task in unfinished:
+                    task.cancel()
+                logger.warning(
+                    "Telegram inbound shutdown deadline reached account=%s unfinished=%s",
+                    self.account.id,
+                    len(unfinished),
+                )
         await self.album_buffer.flush_all()
 
     async def stop(self) -> None:
@@ -100,6 +119,11 @@ class TelegramUserListener:
         await self.client.disconnected
 
     async def _handle_new_message(self, event: events.NewMessage.Event) -> None:
+        if not self._started:
+            return
+        task = asyncio.current_task()
+        assert task is not None
+        self._receiving_tasks.add(task)
         try:
             # 自己刚发出的转发消息不能再被当成来源消息，否则「TG → TG」会自激成环。
             if self.sent_registry is not None:
@@ -126,10 +150,12 @@ class TelegramUserListener:
             message.account_id = self.account.id
             message.account_user_id = self.account_user_id
             message.account_username = self.account_username
-            if self._started:
-                await self.album_buffer.handle(message)
+            if task in self._receiving_tasks:
+                await self.album_buffer.handle(message, defer_flush=not self._started)
         except Exception:
             logger.exception(
                 "Failed to handle Telegram message account=%s",
                 self.account.id,
             )
+        finally:
+            self._receiving_tasks.discard(task)

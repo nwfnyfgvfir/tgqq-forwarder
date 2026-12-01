@@ -20,23 +20,28 @@ class TelegramAlbumBuffer:
         self._groups: dict[tuple[str | None, int | None, int], list[TelegramForwardMessage]] = {}
         self._tasks: dict[tuple[str | None, int | None, int], asyncio.Task] = {}
 
-    async def handle(self, message: TelegramForwardMessage) -> None:
+    async def handle(self, message: TelegramForwardMessage, *, defer_flush: bool = False) -> None:
         if not message.grouped_id or self.delay_seconds <= 0:
             await self.on_message(message)
             return
 
         key = (message.account_id, message.chat_id, message.grouped_id)
         self._groups.setdefault(key, []).append(message)
+        if defer_flush:
+            return
         task = self._tasks.get(key)
         if task and not task.done():
             task.cancel()
         self._tasks[key] = asyncio.create_task(self._flush_later(key), name=f"tg-album-{key}")
 
-    async def flush_all(self) -> None:
+    def cancel_timers(self) -> None:
         for task in self._tasks.values():
             task.cancel()
-        keys = list(self._groups.keys())
-        for key in keys:
+        self._tasks.clear()
+
+    async def flush_all(self) -> None:
+        self.cancel_timers()
+        for key in list(self._groups):
             await self._flush(key)
 
     async def _flush_later(self, key: tuple[str | None, int | None, int]) -> None:

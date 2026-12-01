@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import event
 
 from app.channels.router import DeliveryPending, DeliveryRouter
 from app.config import Settings
@@ -239,7 +241,7 @@ class FakeWeixinService:
 
 
 class FakeService:
-    """只实现 ForwardQueue 需要的接口，targets_for 直接返回预置目标。"""
+    """返回一条规则和预置目标。"""
 
     def __init__(self, rule, targets) -> None:
         self.rule = rule
@@ -250,11 +252,14 @@ class FakeService:
     async def is_paused(self) -> bool:
         return False
 
+    async def delivery_skip_reason(self, rule):
+        return None
+
     async def matching_rules(self, message):
         return [self.rule]
 
-    async def targets_for(self, rule):
-        return self.targets
+    async def targets_by_rule(self, rules):
+        return {self.rule.id: self.targets}
 
     async def add_forward_log(self, **kwargs):
         self.log_calls.append(kwargs)
@@ -344,6 +349,115 @@ async def test_rule_without_enabled_target_sends_nothing() -> None:
 
     assert qq.calls == []
     assert service.log_calls == []
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("disable", "已停用"),
+        ("delete", "已删除"),
+        ("pause", "已暂停"),
+        ("replace", "已变更"),
+        ("merge", "已变更"),
+    ],
+)
+async def test_queued_delivery_skips_obsolete_rule(tmp_path, change, reason) -> None:
+    db, service = await open_service(tmp_path)
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    calls = []
+
+    class Router:
+        async def deliver(self, rule, message, text, target):
+            calls.append((message.message_id, target.target_id))
+            if message.message_id == 1:
+                first_started.set()
+                await release_first.wait()
+
+    old = target("qq", "group", "old")
+    rule = (await service.create_or_merge_rule(make_rule(), [old])).rule
+    queue = ForwardQueue(Settings(), service, FakeQQSender(), router=Router())
+    await queue.start()
+
+    async def wait_for_second_delivery():
+        while not any(queue._target_queues.values()):
+            await asyncio.sleep(0)
+
+    try:
+        await queue.enqueue(make_message(message_id=1))
+        await asyncio.wait_for(first_started.wait(), timeout=1)
+        await queue.enqueue(make_message(message_id=2))
+        await asyncio.wait_for(wait_for_second_delivery(), timeout=1)
+        if change == "disable":
+            await service.set_rule_enabled(rule.id, False)
+        elif change == "delete":
+            await service.delete_rule(rule.id)
+        elif change == "pause":
+            await service.set_paused(True)
+        elif change == "replace":
+            await service.update_rule(rule.id, {}, [target("qq", "group", "new")])
+        else:
+            merged = await service.create_or_merge_rule(
+                make_rule(), [target("qq", "group", "old", enabled=False)]
+            )
+            assert merged.rule.id == rule.id
+
+        release_first.set()
+        await asyncio.wait_for(queue.queue.join(), timeout=1)
+        assert calls == [(1, "old")]
+        logs = await service.recent_logs()
+        assert [(log.tg_message_id, log.status, log.qq_target_id) for log in logs] == [
+            (2, ForwardStatus.SKIPPED.value, "old"),
+            (1, ForwardStatus.SUCCESS.value, "old"),
+        ]
+        assert reason in logs[0].error_message
+
+        if change == "replace":
+            await queue.enqueue(make_message(message_id=3))
+            await asyncio.wait_for(queue.queue.join(), timeout=1)
+            assert calls[-1] == (3, "new")
+    finally:
+        release_first.set()
+        await queue.stop()
+        await db.dispose()
+
+
+async def test_forward_queue_bulk_loads_targets_including_legacy_rules(tmp_path) -> None:
+    db, service = await open_service(tmp_path)
+    reads = []
+
+    def record_target_read(_conn, _cursor, statement, _parameters, _context, _executemany):
+        sql = " ".join(statement.lower().split())
+        if sql.startswith("select ") and " from forward_target " in sql:
+            reads.append(sql)
+
+    try:
+        await service.create_rule(make_rule(name="legacy", qq_target_id="legacy-group"))
+        await service.create_or_merge_rule(
+            make_rule(name="disabled"), [target("qq", "group", "disabled", enabled=False)]
+        )
+        for number in range(23):
+            await service.create_or_merge_rule(
+                make_rule(name=f"rule-{number}"), [target("qq", "group", f"group-{number}")]
+            )
+        event.listen(db.engine.sync_engine, "before_cursor_execute", record_target_read)
+
+        sender = FakeQQSender()
+        queue = ForwardQueue(Settings(), service, sender)
+        await queue.start()
+        try:
+            await queue.enqueue(make_message())
+            await asyncio.wait_for(queue.queue.join(), timeout=1)
+        finally:
+            await queue.stop()
+
+        assert {outbound.target_id for outbound in sender.calls} == {
+            "legacy-group", *(f"group-{number}" for number in range(23)),
+        }
+        assert len(sender.calls) == 24
+        assert len(reads) == 1
+    finally:
+        await db.dispose()
 
 
 async def test_router_prefers_explicit_target() -> None:
