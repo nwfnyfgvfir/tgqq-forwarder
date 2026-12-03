@@ -166,6 +166,40 @@ async def test_first_latest_order_initial_count_and_filters(context) -> None:
     assert (await service.get_subscription(sub["id"]))["sent_count"] == 2
 
 
+async def test_feed_entries_are_inserted_in_batches_with_conflict_handling(context, monkeypatch):
+    db, _, fetcher, publisher, service, worker = context
+    fetcher.result.entries = [entry(number) for number in range(1, 502)]
+    sub = await service.create_subscription(payload(initial_policy="latest", initial_count=2))
+    insert_entries = worker._insert_feed_entries
+
+    async def insert_with_conflict(session, entries):
+        # Force a conflict after the feed has already checked which keys exist.
+        await insert_entries(session, [entries[0], *entries])
+
+    monkeypatch.setattr(worker, "_insert_feed_entries", insert_with_conflict)
+    writes = []
+
+    def record_sql(_conn, _cursor, statement, _parameters, _context, executemany):
+        sql = statement.upper().lstrip()
+        if sql.startswith(("INSERT INTO RSS_ENTRY", "SAVEPOINT")):
+            writes.append((sql.split()[0], executemany))
+
+    event.listen(db.engine.sync_engine, "before_cursor_execute", record_sql)
+    try:
+        await worker.process_subscription(sub["id"])
+    finally:
+        event.remove(db.engine.sync_engine, "before_cursor_execute", record_sql)
+
+    assert writes == [("INSERT", True), ("INSERT", True)]
+    assert [call[2].rsplit("/", 1)[1] for call in publisher.calls] == ["500", "501"]
+    async with db.session() as session:
+        entries = (await session.scalars(select(RssEntry).order_by(RssEntry.id))).all()
+    assert len(entries) == 501
+    assert entries[0].entry_key.endswith("guid-1")
+    assert entries[0].skip_reason == "首次基线未发送"
+    assert [entry.status for entry in entries[-2:]] == ["sent", "sent"]
+
+
 async def test_restart_and_same_guid_updates_do_not_resend(context) -> None:
     db, settings, fetcher, publisher, service, worker = context
     sub = await service.create_subscription(payload(initial_policy="latest"))

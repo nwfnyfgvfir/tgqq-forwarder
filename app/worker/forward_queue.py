@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 
 from app.channels.router import DeliveryError, DeliveryPending, DeliveryRouter
@@ -12,8 +12,9 @@ from app.platforms import Platform
 from app.qq_official.sender import QQOfficialSender
 from app.rules.models import TelegramForwardMessage, id_key
 from app.rules.service import ForwardRuleService
-from app.storage.models import ForwardRule, ForwardStatus, ForwardTarget, QQTargetType
+from app.storage.models import ForwardLog, ForwardRule, ForwardStatus, ForwardTarget, QQTargetType
 from app.telegram_outbound.delivery import SAVED_MESSAGE_ALIASES
+from app.weixin.models import WeixinPendingHooks
 from app.weixin.service import WeixinService
 
 logger = logging.getLogger(__name__)
@@ -61,7 +62,9 @@ class ForwardQueue:
         self._accepting = True
         self._outstanding = 0
         self._stopping = asyncio.Event()
-        self._recent_message_keys: dict[tuple[object, object], float] = {}
+        self._recent_message_rules: OrderedDict[tuple[str, str], tuple[float, set[int]]] = (
+            OrderedDict()
+        )
         self._dedupe_ttl_seconds = 300.0
         self._dropped_total = 0
         self._processed_total = 0
@@ -247,31 +250,23 @@ class ForwardQueue:
             message.chat_id,
         )
 
-    def _should_skip_cross_account_duplicate(self, message: TelegramForwardMessage) -> bool:
-        if not self.settings.telegram_dedupe_cross_account:
-            return False
-        if message.chat_id is None:
-            return False
+    def _recent_rules_for(self, message: TelegramForwardMessage) -> set[int] | None:
+        if (
+            not self.settings.telegram_dedupe_cross_account
+            or message.source_platform != Platform.TELEGRAM.value
+        ):
+            return None
+        chat_id, message_id = id_key(message.chat_id), id_key(message.message_id)
+        if chat_id is None or message_id is None:
+            return None
         now = time.monotonic()
-        expired = [
-            key
-            for key, seen_at in self._recent_message_keys.items()
-            if now - seen_at > self._dedupe_ttl_seconds
-        ]
-        for key in expired:
-            self._recent_message_keys.pop(key, None)
-
-        key = (message.chat_id, message.message_id)
-        if key in self._recent_message_keys:
-            logger.info(
-                "Skip cross-account duplicate Telegram message account=%s chat=%s message=%s",
-                message.account_id,
-                message.chat_id,
-                message.message_id,
-            )
-            return True
-        self._recent_message_keys[key] = now
-        return False
+        while self._recent_message_rules:
+            seen_at, _ = next(iter(self._recent_message_rules.values()))
+            if now - seen_at <= self._dedupe_ttl_seconds:
+                break
+            self._recent_message_rules.popitem(last=False)
+        _, rules = self._recent_message_rules.setdefault((chat_id, message_id), (now, set()))
+        return rules
 
     async def _safe_add_forward_log(
         self,
@@ -282,9 +277,9 @@ class ForwardQueue:
         forwarded_text: str | None = None,
         error_message: str | None = None,
         target: ForwardTarget | None = None,
-    ) -> None:
+    ) -> ForwardLog | None:
         try:
-            await self.service.add_forward_log(
+            return await self.service.add_forward_log(
                 rule=rule,
                 message=message,
                 status=status,
@@ -300,6 +295,7 @@ class ForwardQueue:
                 message.message_id,
                 status.value,
             )
+            return None
 
     async def _process_message(
         self, message: TelegramForwardMessage, *, queued: bool = False
@@ -313,9 +309,6 @@ class ForwardQueue:
             )
             return False
 
-        if self._should_skip_cross_account_duplicate(message):
-            return False
-
         rules = await self.service.matching_rules(message)
         if not rules:
             logger.debug(
@@ -327,6 +320,11 @@ class ForwardQueue:
             )
             return False
 
+        recent_rules = self._recent_rules_for(message)
+        if recent_rules is not None:
+            rules = [rule for rule in rules if rule.id not in recent_rules]
+            if not rules:
+                return False
         targets_by_rule = await self.service.targets_by_rule(rules)
         deliveries = []
         for rule in rules:
@@ -338,6 +336,8 @@ class ForwardQueue:
             deliveries.extend((rule, forwarded_text, target) for target in targets)
         if not deliveries:
             return False
+        if recent_rules is not None:
+            recent_rules.update(int(rule.id) for rule, _, _ in deliveries)
         if not queued:
             for rule, text, target in deliveries:
                 await self._deliver_one(rule, message, text, target)
@@ -367,6 +367,37 @@ class ForwardQueue:
             target_id = target.guild_id or target_id
         return platform, target.target_type, target_id
 
+    def _weixin_pending_hooks(
+        self,
+        rule: ForwardRule,
+        message: TelegramForwardMessage,
+        forwarded_text: str,
+        target: ForwardTarget,
+    ) -> WeixinPendingHooks:
+        pending_log: ForwardLog | None = None
+
+        async def skip_reason() -> str | None:
+            return await self.service.delivery_skip_reason(rule)
+
+        async def report_status(status: ForwardStatus, reason: str | None) -> None:
+            nonlocal pending_log
+            if pending_log is not None:
+                try:
+                    await self.service.finish_pending_forward_log(pending_log, status, reason)
+                except Exception:
+                    logger.exception("Failed to update pending forward log %s", pending_log.id)
+                return
+            pending_log = await self._safe_add_forward_log(
+                rule=rule,
+                message=message,
+                status=status,
+                forwarded_text=forwarded_text,
+                error_message=reason,
+                target=target,
+            )
+
+        return WeixinPendingHooks(skip_reason, report_status)
+
     async def _deliver_one(
         self,
         rule: ForwardRule,
@@ -390,7 +421,15 @@ class ForwardQueue:
             )
             return
         try:
-            result = await self.router.deliver(rule, message, forwarded_text, target)
+            options: dict[str, WeixinPendingHooks] = {}
+            if (
+                self.settings.weixin_pending_send_enabled
+                and target.platform == Platform.WEIXIN.value
+            ):
+                options["weixin_pending"] = self._weixin_pending_hooks(
+                    rule, message, forwarded_text, target
+                )
+            result = await self.router.deliver(rule, message, forwarded_text, target, **options)
             # 审核拦截仅发固定提醒，日志记录实际文本并标记原文已跳过。
             sent_text = getattr(result, "sent_text", None) or forwarded_text
             note = getattr(result, "note", None)
@@ -417,16 +456,16 @@ class ForwardQueue:
                 target.label,
             )
         except DeliveryPending as exc:
-            # 已挂起等 token 刷新，不算失败；补发结果会另写一条日志。
             logger.info("Forward pending by rule %s to %s: %s", rule.id, target.label, exc)
-            await self._safe_add_forward_log(
-                rule=rule,
-                message=message,
-                status=ForwardStatus.PENDING,
-                forwarded_text=forwarded_text,
-                error_message=str(exc),
-                target=target,
-            )
+            if not exc.status_reported:
+                await self._safe_add_forward_log(
+                    rule=rule,
+                    message=message,
+                    status=ForwardStatus.PENDING,
+                    forwarded_text=forwarded_text,
+                    error_message=str(exc),
+                    target=target,
+                )
         except Exception as exc:
             logger.exception("Failed to forward message by rule %s to %s", rule.id, target.label)
             error_message = str(exc).strip() or type(exc).__name__

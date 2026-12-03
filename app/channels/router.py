@@ -20,7 +20,7 @@ from app.qq_official.sender import QQOfficialSender, is_qq_audit_error
 from app.rules.models import TelegramForwardMessage
 from app.storage.models import ForwardRule, ForwardTarget, legacy_target
 from app.telegram_outbound.delivery import TelegramDelivery, TelegramDeliveryError
-from app.weixin.models import WeixinError, WeixinOutboundMessage, WeixinPending
+from app.weixin.models import WeixinError, WeixinOutboundMessage, WeixinPending, WeixinPendingHooks
 from app.weixin.service import WeixinService
 
 
@@ -30,6 +30,10 @@ class DeliveryError(Exception):
 
 class DeliveryPending(Exception):
     """消息已挂起，等条件满足后自动补发（不算失败）。"""
+
+    def __init__(self, message: str, *, status_reported: bool = False) -> None:
+        super().__init__(message)
+        self.status_reported = status_reported
 
 
 @dataclass(slots=True)
@@ -73,12 +77,14 @@ class DeliveryRouter:
         message: TelegramForwardMessage,
         text: str,
         target: ForwardTarget | None = None,
+        *,
+        weixin_pending: WeixinPendingHooks | None = None,
     ) -> DeliveryResult:
         """投递到单个目标；不传 target 时按规则的历史单目标列投递。"""
         resolved = target if target is not None else legacy_target(rule)
         platform = (resolved.platform or Platform.QQ.value).strip()
         if platform == Platform.WEIXIN.value:
-            await self._deliver_weixin(rule, resolved, message, text)
+            await self._deliver_weixin(rule, resolved, message, text, weixin_pending)
             return DeliveryResult()
         if platform == Platform.QQ.value:
             return await self._deliver_qq(rule, resolved, message, text)
@@ -165,6 +171,7 @@ class DeliveryRouter:
         target: ForwardTarget,
         message: TelegramForwardMessage,
         text: str,
+        pending_hooks: WeixinPendingHooks | None,
     ) -> None:
         service = self.weixin_service
         if service is None or not service.enabled:
@@ -179,6 +186,7 @@ class DeliveryRouter:
             media_types=list(message.media_types),
             media_filenames=list(message.media_filenames),
             media_caption=(getattr(rule, "name", "") or "").strip() or "媒体",
+            pending_hooks=pending_hooks,
         )
         try:
             await self._call(
@@ -187,7 +195,7 @@ class DeliveryRouter:
                 "微信",
             )
         except WeixinPending as exc:
-            raise DeliveryPending(str(exc)) from exc
+            raise DeliveryPending(str(exc), status_reported=exc.status_reported) from exc
         except WeixinError as exc:
             raise DeliveryError(str(exc)) from exc
 

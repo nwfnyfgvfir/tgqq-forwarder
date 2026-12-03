@@ -121,6 +121,7 @@ class ApplicationRuntime:
                 self.settings,
                 self.forward_queue.enqueue,
                 sent_registry=self.telegram_registry,
+                source_may_match=self.rule_service.telegram_source_may_match,
             )
             await self.account_manager.start()
         else:

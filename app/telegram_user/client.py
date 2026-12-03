@@ -17,6 +17,7 @@ from app.telegram_user.media_downloader import TelegramMediaDownloader
 logger = logging.getLogger(__name__)
 
 MessageCallback = Callable[[TelegramForwardMessage], Awaitable[None]]
+TelegramSourceCheck = Callable[[str, int | None], Awaitable[bool]]
 
 
 class TelegramUserListener:
@@ -27,10 +28,12 @@ class TelegramUserListener:
         *,
         account: TelegramAccountConfig | None = None,
         sent_registry: SentMessageRegistry | None = None,
+        source_may_match: TelegramSourceCheck | None = None,
     ) -> None:
         self.settings = settings
         self.on_message = on_message
         self.sent_registry = sent_registry
+        self.source_may_match = source_may_match
         self.account = account or settings.enabled_telegram_accounts()[0]
         api_id = self.account.resolved_api_id(settings.telegram_api_id)
         api_hash = self.account.resolved_api_hash(settings.telegram_api_hash)
@@ -141,6 +144,8 @@ class TelegramUserListener:
                         message_id,
                     )
                     return
+            if await self._skip_unmatched_media_source(event):
+                return
             media_path = await self.downloader.download(event)
             message = await parse_event(
                 event,
@@ -159,3 +164,17 @@ class TelegramUserListener:
             )
         finally:
             self._receiving_tasks.discard(task)
+
+    async def _skip_unmatched_media_source(self, event: events.NewMessage.Event) -> bool:
+        if self.source_may_match is None or not self.downloader.accepts(event):
+            return False
+        try:
+            return not await self.source_may_match(self.account_id, event.chat_id)
+        except Exception:
+            logger.warning(
+                "Could not check Telegram media source account=%s chat=%s",
+                self.account_id,
+                event.chat_id,
+                exc_info=True,
+            )
+            return False

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from app.rules.keywords import keywords_from_text_include_regex, keywords_to_text_include_regex
 from app.rules.service import ForwardRuleService
 from app.storage.db import Database
@@ -102,6 +104,27 @@ async def test_create_or_merge_rule_keeps_different_accounts_separate(tmp_path) 
     assert first.created
     assert second.created
     assert len(rules) == 2
+
+
+async def test_concurrent_identical_rule_submissions_keep_one_version(tmp_path) -> None:
+    db = Database(f"sqlite+aiosqlite:///{tmp_path / 'app.db'}")
+    await db.init()
+    service = ForwardRuleService(db)
+
+    async def submit():
+        return await service.create_or_merge_rule(
+            ForwardRule(name="same", qq_target_id="target", message_template="{text}")
+        )
+
+    try:
+        first, second = await asyncio.gather(submit(), submit())
+        assert first.created != second.created
+        assert not first.updated and not second.updated
+        assert first.rule.id == second.rule.id
+        assert first.rule.updated_at == second.rule.updated_at
+        assert len(await service.list_rules()) == 1
+    finally:
+        await db.dispose()
 
 
 async def test_update_and_duplicate_rule(tmp_path) -> None:

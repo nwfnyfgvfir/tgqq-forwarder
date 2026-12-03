@@ -20,6 +20,7 @@ from typing import Any
 
 from app.config import Settings
 from app.rules.models import TelegramForwardMessage
+from app.storage.models import ForwardStatus
 from app.weixin.client import (
     DEFAULT_LONG_POLL_TIMEOUT_SECONDS,
     WeixinIlinkClient,
@@ -44,6 +45,7 @@ from app.weixin.models import (
     WeixinMissingToken,
     WeixinOutboundMessage,
     WeixinPending,
+    WeixinPendingHooks,
     WeixinSessionExpired,
     WeixinStatus,
 )
@@ -61,12 +63,17 @@ QRCODE_TTL_SECONDS = 300.0
 QRCODE_IMAGE_NAME = "login-qrcode.png"
 RECENT_MESSAGE_LIMIT = 500
 MAX_MEDIA_ITEMS = 4
+PENDING_QUEUE_FULL = "微信挂起队列已满，已淘汰旧消息"
 ITEM_PLACEHOLDERS = {
     WeixinItemType.IMAGE: "[图片]",
     WeixinItemType.VOICE: "[语音]",
     WeixinItemType.FILE: "[文件]",
     WeixinItemType.VIDEO: "[视频]",
 }
+
+
+class _PendingSendSkipped(Exception):
+    """补发期间，转发规则或暂停状态已不允许发送。"""
 
 
 class WeixinService:
@@ -107,6 +114,7 @@ class WeixinService:
         # token 失效时挂起的消息（按联系人），等对方发消息刷新 token 后补发。
         self._pending: dict[str, list[PendingWeixinMessage]] = {}
         self._pending_task: asyncio.Task | None = None
+        self._flushing_message: PendingWeixinMessage | None = None
         self._flush_tasks: set[asyncio.Task] = set()
         self._flush_lock = asyncio.Lock()
 
@@ -152,23 +160,20 @@ class WeixinService:
 
     async def stop(self) -> None:
         self._stopping.set()
-        if self._pending_task is not None:
-            self._pending_task.cancel()
-            try:
-                await self._pending_task
-            except asyncio.CancelledError:
-                pass
-            self._pending_task = None
-        for task in list(self._flush_tasks):
+        tasks = list(self._flush_tasks)
+        tasks.extend(task for task in (self._task, self._pending_task) if task is not None)
+        for task in tasks:
             task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._task = self._pending_task = None
         self._flush_tasks.clear()
-        if self._task is not None:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-            self._task = None
+        for queue in self._pending.values():
+            for message in queue:
+                await self._report_pending(
+                    message, ForwardStatus.FAILED, "服务关闭，微信补发未确认"
+                )
+        self._pending.clear()
         if self.client is not None:
             await self.client.aclose()
             self.client = None
@@ -197,7 +202,9 @@ class WeixinService:
         )
 
     def pending_count(self) -> int:
-        return sum(len(items) for items in self._pending.values())
+        return sum(len(items) for items in self._pending.values()) - int(
+            self._flushing_message is not None
+        )
 
     def list_contacts(self) -> list[WeixinContact]:
         contacts = list(self.state.contacts.values())
@@ -641,9 +648,11 @@ class WeixinService:
         try:
             await self._send_now(message)
         except (WeixinMissingToken, WeixinApiError) as exc:
-            if self._can_park(exc) and self._queue_pending(message):
+            if self._can_park(exc):
+                reason = f"微信 token 暂不可用，消息已挂起，等对方发消息后自动补发：{exc}"
+                await self._queue_pending(message, reason)
                 raise WeixinPending(
-                    f"微信 token 暂不可用，消息已挂起，等对方发消息后自动补发：{exc}"
+                    reason, status_reported=outbound.pending_hooks is not None
                 ) from exc
             raise
 
@@ -658,6 +667,7 @@ class WeixinService:
         if not self.logged_in or self.client is None:
             raise WeixinError("微信未登录，无法发送消息")
         outbound = message.outbound
+        pending_hooks = outbound.pending_hooks if message.attempts else None
         target_user_id = (outbound.target_user_id or "").strip()
         if not target_user_id:
             raise WeixinError("微信目标用户为空")
@@ -677,28 +687,31 @@ class WeixinService:
                 label="文本",
                 # 前面已经有内容发出去了，说明 token 没问题，失败更可能是限流/内容问题。
                 mark_stale=not delivered,
+                pending_hooks=pending_hooks,
             )
             message.next_text_chunk += 1
             delivered = True
 
-        media_paths = [path for path in outbound.media_paths if path and Path(path).exists()]
-        if media_paths and self.settings.weixin_send_media:
-            media_types: list[str | None] = [
-                outbound.media_type_at(index) for index in range(len(media_paths))
-            ]
+        media = [
+            (index, path)
+            for index, path in enumerate(outbound.media_paths)
+            if path and Path(path).exists()
+        ]
+        if media and self.settings.weixin_send_media:
+            await self._check_pending_delivery(pending_hooks)
             items = await self.media.build_outbound_items(
                 self.client,
                 target_user_id=target_user_id,
-                media_paths=media_paths,
-                media_types=media_types,
-                file_names=[
-                    outbound.media_filename_at(index) for index in range(len(media_paths))
-                ],
+                media_paths=[path for _, path in media],
+                media_types=[outbound.media_type_at(index) for index, _ in media],
+                file_names=[outbound.media_filename_at(index) for index, _ in media],
                 caption=outbound.media_caption,
             )
-            if media_paths and not items:
+            if not items:
                 raise WeixinError("媒体上传全部失败，本次没有发出任何媒体")
             failures: list[str] = []
+            if message.attempts and len(items) < len(media):
+                failures.append("部分附件上传失败")
             for index, item in enumerate(items):
                 try:
                     await self._send_items(
@@ -707,6 +720,7 @@ class WeixinService:
                         context_token=context_token,
                         label=f"媒体 {index + 1}/{len(items)}",
                         mark_stale=not delivered,
+                        pending_hooks=pending_hooks,
                     )
                     delivered = True
                 except WeixinSessionExpired:
@@ -724,6 +738,12 @@ class WeixinService:
                 raise WeixinError(
                     "部分内容发送失败（其余内容已发送）：" + "；".join(failures)
                 )
+        if (
+            message.attempts
+            and self.settings.weixin_send_media
+            and len(media) < len(outbound.media_paths)
+        ):
+            raise WeixinError("微信补发未完成，附件缓存已失效")
         self._outbound_total += 1
 
     async def _send_items(
@@ -734,6 +754,7 @@ class WeixinService:
         context_token: str,
         label: str,
         mark_stale: bool = True,
+        pending_hooks: WeixinPendingHooks | None = None,
     ) -> None:
         """单次 sendmessage：节流 + 对 errcode=-2 做退避重试。
 
@@ -750,7 +771,7 @@ class WeixinService:
         delays = [max(0.0, float(item)) for item in self.settings.weixin_send_retry_delays_seconds]
         last_error: WeixinApiError | None = None
         for attempt in range(len(delays) + 1):
-            await self._wait_send_slot()
+            await self._wait_send_slot(pending_hooks)
             token = self.state.context_tokens.get(to_user_id) or context_token
             try:
                 data = await client.send_message(
@@ -821,29 +842,59 @@ class WeixinService:
 
     # ---------------------------------------------------------------- 挂起补发
 
-    def _queue_pending(self, message: PendingWeixinMessage) -> bool:
+    @staticmethod
+    async def _check_pending_delivery(hooks: WeixinPendingHooks | None) -> None:
+        if hooks is not None and (reason := await hooks.skip_reason()) is not None:
+            raise _PendingSendSkipped(reason)
+
+    @staticmethod
+    async def _report_pending(
+        message: PendingWeixinMessage, status: ForwardStatus, reason: str | None
+    ) -> None:
+        if (hooks := message.outbound.pending_hooks) is not None:
+            await hooks.report_status(status, reason)
+
+    async def _queue_pending(self, message: PendingWeixinMessage, reason: str) -> None:
         """token 失效时把消息挂起，等对方下次发消息（token 刷新）后补发。"""
-        if not self.settings.weixin_pending_send_enabled:
-            return False
-        user_id = (message.outbound.target_user_id or "").strip()
-        if not user_id:
-            return False
+        user_id = message.outbound.target_user_id.strip()
+        token = self.state.context_tokens.get(user_id)
+        # 补发任务可在收到新 token 时立即启动，先写入挂起日志再将条目加入队列。
+        await self._report_pending(message, ForwardStatus.PENDING, reason)
         limit = max(1, int(self.settings.weixin_pending_send_max_per_contact))
         queue = self._pending.setdefault(user_id, [])
-        if len(queue) >= limit:
-            dropped = queue.pop(0)
-            logger.warning(
-                "Weixin pending queue full (%s), drop oldest user=%s text=%r",
-                limit,
-                user_id,
-                (dropped.outbound.text or "")[:40],
-            )
+        first_waiting = int(bool(queue) and queue[0] is self._flushing_message)
+        dropped = queue.pop(first_waiting) if len(queue) - first_waiting >= limit else None
         message.created_at = time.time()
         queue.append(message)
         logger.info(
             "Queued Weixin message until token refresh user=%s pending=%s", user_id, len(queue)
         )
-        return True
+        if (current_token := self.state.context_tokens.get(user_id)) and current_token != token:
+            self._schedule_flush(user_id)
+        if dropped is not None:
+            logger.warning("Weixin pending queue full (%s), drop oldest user=%s", limit, user_id)
+            await self._report_pending(dropped, ForwardStatus.FAILED, PENDING_QUEUE_FULL)
+
+    async def _retry_pending(
+        self, message: PendingWeixinMessage
+    ) -> tuple[ForwardStatus, str | None]:
+        ttl = max(0, int(self.settings.weixin_pending_send_ttl_seconds))
+        if ttl and time.time() - message.created_at > ttl:
+            return ForwardStatus.FAILED, "微信挂起消息已过期"
+        message.attempts += 1
+        try:
+            await self._check_pending_delivery(message.outbound.pending_hooks)
+            await self._send_now(message)
+        except _PendingSendSkipped as exc:
+            reason = str(exc)
+            if message.next_text_chunk:
+                reason += "（已有部分内容送达）"
+            return ForwardStatus.SKIPPED, reason
+        except WeixinError as exc:
+            if isinstance(exc, WeixinSessionExpired) or self._can_park(exc):
+                return ForwardStatus.PENDING, None
+            return ForwardStatus.FAILED, str(exc)
+        return ForwardStatus.SUCCESS, None
 
     async def _flush_pending(self, user_id: str) -> None:
         """尝试补发某联系人的挂起消息；token 仍不可用时原样保留。"""
@@ -851,36 +902,29 @@ class WeixinService:
             queue = self._pending.get(user_id)
             if not queue:
                 return
-            ttl = max(0, int(self.settings.weixin_pending_send_ttl_seconds))
+            limit = max(1, int(self.settings.weixin_pending_send_max_per_contact))
             delivered = 0
             for item in tuple(queue):
                 if not queue or queue[0] is not item:
                     continue  # 新消息入队时可能因容量限制淘汰旧条目。
-                age = time.time() - item.created_at
-                if ttl and age > ttl:
-                    logger.warning(
-                        "Weixin pending message expired user=%s age=%ss",
-                        user_id,
-                        int(age),
-                    )
-                    queue.pop(0)
-                    continue
-                item.attempts += 1
+                self._flushing_message = item
                 try:
-                    await self._send_now(item)
-                except (WeixinSessionExpired, WeixinMissingToken):
-                    break
-                except WeixinApiError as exc:
-                    if exc.errcode == PREPARE_FAILED_ERRCODE:
-                        # token 还是不行，后面的也不用试了，留到下次。
-                        break
-                    logger.warning("Drop pending Weixin message user=%s: %s", user_id, exc)
-                except WeixinError as exc:
-                    logger.warning("Drop pending Weixin message user=%s: %s", user_id, exc)
-                else:
-                    delivered += 1
-                if queue and queue[0] is item:
+                    status, reason = await self._retry_pending(item)
+                    if status == ForwardStatus.PENDING:
+                        if len(queue) <= limit:
+                            break
+                        status, reason = ForwardStatus.FAILED, PENDING_QUEUE_FULL
+                    await self._report_pending(item, status, reason)
                     queue.pop(0)
+                except Exception:
+                    logger.exception("Failed to flush pending Weixin messages user=%s", user_id)
+                    break
+                finally:
+                    self._flushing_message = None
+                if status == ForwardStatus.SUCCESS:
+                    delivered += 1
+                else:
+                    logger.info("Weixin pending message ended user=%s: %s", user_id, reason)
             if not queue:
                 self._pending.pop(user_id, None)
             if delivered:
@@ -915,16 +959,18 @@ class WeixinService:
                 except Exception:
                     logger.exception("Failed to flush pending Weixin messages user=%s", user_id)
 
-    async def _wait_send_slot(self) -> None:
+    async def _wait_send_slot(self, pending_hooks: WeixinPendingHooks | None = None) -> None:
         """保证两条 sendmessage 之间至少间隔 ``weixin_send_min_interval_seconds``。"""
         interval = max(0.0, float(self.settings.weixin_send_min_interval_seconds))
         if interval <= 0:
+            await self._check_pending_delivery(pending_hooks)
             return
         async with self._send_lock:
             loop = asyncio.get_running_loop()
             wait = self._last_send_at + interval - loop.time()
             if wait > 0:
                 await asyncio.sleep(wait)
+            await self._check_pending_delivery(pending_hooks)
             self._last_send_at = loop.time()
 
     # ---------------------------------------------------------------- 内部工具

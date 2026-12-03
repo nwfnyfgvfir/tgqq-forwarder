@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
 
 from app.platforms import SOURCE_PLATFORMS, Platform
+from app.storage.models import ForwardStatus
 
 PLATFORM_WEIXIN = Platform.WEIXIN.value
 PLATFORM_TELEGRAM = Platform.TELEGRAM.value
@@ -92,12 +94,26 @@ class WeixinSessionExpired(WeixinApiError):
     """登录态失效（errcode = -14），必须重新扫码。"""
 
 
+class WeixinMediaTooLarge(WeixinApiError):
+    """微信入站附件超过配置的大小限制。"""
+
+
 class WeixinMissingToken(WeixinError):
     """还没有拿到该联系人的 context_token（对方从未给本号发过消息）。"""
 
 
 class WeixinPending(WeixinError):
     """消息已挂起，等 token 刷新后自动补发。"""
+
+    def __init__(self, message: str, *, status_reported: bool = False) -> None:
+        super().__init__(message)
+        self.status_reported = status_reported
+
+
+@dataclass(slots=True)
+class WeixinPendingHooks:
+    skip_reason: Callable[[], Awaitable[str | None]]
+    report_status: Callable[[ForwardStatus, str | None], Awaitable[None]]
 
 
 @dataclass(slots=True)
@@ -168,6 +184,7 @@ class WeixinOutboundMessage:
     # 与 media_paths 一一对应的原始文件名，微信侧用于 file_item.file_name
     media_filenames: list[str] = field(default_factory=list)
     media_caption: str | None = None
+    pending_hooks: WeixinPendingHooks | None = None
 
     def media_type_at(self, index: int) -> str | None:
         if index < len(self.media_types):

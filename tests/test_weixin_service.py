@@ -88,9 +88,12 @@ class FakeClient:
         )
         return {"ret": 0}
 
-    async def download_media(self, *, encrypted_query_param: str, aes_key: str) -> bytes:
+    async def download_media(
+        self, *, encrypted_query_param: str, aes_key: str, max_bytes: int = 0
+    ) -> bytes:
         self.downloads.append(
-            {"encrypted_query_param": encrypted_query_param, "aes_key": aes_key}
+            {"encrypted_query_param": encrypted_query_param, "aes_key": aes_key,
+             "max_bytes": max_bytes}
         )
         return PNG_BYTES
 
@@ -197,7 +200,9 @@ async def test_inbound_media_is_downloaded(service, fake_client) -> None:
     assert len(message.media_paths) == 1
     assert message.media_paths[0].exists()
     assert message.media_paths[0].suffix == ".png"
-    assert fake_client.downloads == [{"encrypted_query_param": "eqp", "aes_key": "a2V5"}]
+    assert fake_client.downloads == [
+        {"encrypted_query_param": "eqp", "aes_key": "a2V5", "max_bytes": 20 * 1024 * 1024}
+    ]
 
 
 async def test_send_requires_context_token(service) -> None:

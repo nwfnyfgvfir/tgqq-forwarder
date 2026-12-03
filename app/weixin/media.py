@@ -27,6 +27,7 @@ from app.weixin.models import (
     MEDIA_TYPE_TO_UPLOAD_TYPE,
     WeixinApiError,
     WeixinItemType,
+    WeixinMediaTooLarge,
     WeixinUploadMediaType,
 )
 
@@ -107,18 +108,14 @@ class WeixinMediaStore:
             content = await client.download_media(
                 encrypted_query_param=encrypted_query_param,
                 aes_key=aes_key,
+                max_bytes=self.max_bytes,
             )
+        except WeixinMediaTooLarge as exc:
+            logger.warning("Skip oversize Weixin attachment: %s", exc)
+            return None
         except (WeixinApiError, ValueError):
             logger.warning("Failed to download Weixin media type=%s", int(item_type), exc_info=True)
             return None
-        if self.max_bytes and len(content) > self.max_bytes:
-            logger.warning(
-                "Skip Weixin media larger than limit size=%s limit=%s",
-                len(content),
-                self.max_bytes,
-            )
-            return None
-
         suffix = self._suffix_for(item, item_type, content)
         directory = self.directory_for(from_user_id)
         directory.mkdir(parents=True, exist_ok=True)

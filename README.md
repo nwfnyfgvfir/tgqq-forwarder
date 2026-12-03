@@ -11,6 +11,7 @@ TGQQ Forwarder 用于在 Telegram、QQ 官方机器人、个人微信之间按�
 - QQ / 微信入站的图片、视频、语音、文件会下载落盘后作为真实文件转发（不是只发链接）。
 - 按规则筛选要转发的消息。
 - 支持按来源平台、Telegram 账号、会话、发送者、Bot 标记、关键词、文本正则、媒体类型匹配。
+- Telegram 附件下载前按启用规则筛选来源账号和会话，相册聚合后再匹配关键词等条件。
 - 一条规则可同时投递到多个目标：多个 QQ 群/频道、多个微信好友、多个 Telegram 会话可以混排；每个目标单独发送、单独记日志，一个失败不影响其它目标。
 - 自动提取 Telegram 普通 URL、文字超链接和 URL 按钮；可见 URL 不重复追加，隐藏链接会以“文字: URL”形式显示。
 - 优先使用 QQ 原生 markdown 发送，若 QQ 官方接口拒绝 markdown，会自动降级为纯文本。
@@ -367,11 +368,13 @@ WEIXIN_SEND_MEDIA=true
 WEIXIN_MAX_MEDIA_MB=20
 ```
 
-转发默认同时处理最多 4 个目标，同一目标 ID 按消息入队顺序发送。`FORWARD_QUEUE_SIZE` 统计等待和投递中的来源消息，达到上限会记录丢弃。规则保存、停用或删除后，按旧版本排队的投递会记为 `skipped`。正常停机默认共用 10 秒等待 Telegram 已接收的消息处理完成、合并相册并排空转发队列。提高 `FORWARD_DRAIN_TIMEOUT_SECONDS` 时，请给 Docker 的 `TGQQ_STOP_GRACE_PERIOD` 留出额外的通道关闭时间。
+转发默认同时处理最多 4 个目标，同一目标 ID 按消息入队顺序发送。`FORWARD_QUEUE_SIZE` 统计等待和投递中的来源消息，达到上限会记录丢弃。规则配置变更、停用或删除后，按旧版本排队的投递会记为 `skipped`。开启 `TELEGRAM_DEDUPE_CROSS_ACCOUNT` 后，同一条 Telegram 消息按命中的规则去重，每条规则只投递一次。正常停机默认共用 10 秒等待 Telegram 已接收的消息处理完成、合并相册并排空转发队列。提高 `FORWARD_DRAIN_TIMEOUT_SECONDS` 时，请给 Docker 的 `TGQQ_STOP_GRACE_PERIOD` 留出额外的通道关闭时间。
 
 ## 个人微信（扫码登录）
 
 个人微信通过腾讯 `openclaw-weixin`（iLink / ClawBot）通道接入：扫码登录换取 `bot_token`，随后用长轮询 `ilink/bot/getupdates` 收消息、`ilink/bot/sendmessage` 发消息，**不需要 Webhook 回调地址，也不需要 AppID / Secret**。
+
+微信入站附件按 `WEIXIN_MAX_MEDIA_MB` 在读取时限制大小，超限会提前停止下载。配置了上限时，媒体 CDN 需返回未压缩的密文。
 
 ### token 失效与「挂起补发」
 
@@ -382,7 +385,8 @@ WEIXIN_MAX_MEDIA_MB=20
 - 对方下次发消息 → token 刷新 → 立刻自动补发（按原顺序）。长文本从尚未确认送达的段落继续发送。
 - 后台每 `WEIXIN_PENDING_SEND_RETRY_SECONDS` 秒也会再试一次（覆盖「只是限流」的情况）
 - 最多等 `WEIXIN_PENDING_SEND_TTL_SECONDS`（默认 1 小时），每个联系人最多挂起 `WEIXIN_PENDING_SEND_MAX_PER_CONTACT` 条，超出丢最旧的
-- 挂起的消息在日志里状态是 `pending`（页面显示「挂起」），不算失败；系统页能看到当前挂起条数
+- 补发时检查转发暂停状态和原规则版本。暂停期间尝试补发，或原规则已停用、删除、更改时，该条投递记为 `skipped`
+- 系统页显示当前挂起条数。补发结束后，原日志的 `pending` 更新为 `success`、`skipped` 或 `failed`，过期和被淘汰的消息记为 `failed`
 
 注意：挂起队列在内存里，**重启进程会丢失**；挂起超过保留时长后媒体文件也可能已被清理。
 

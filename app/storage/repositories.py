@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.storage.models import (
@@ -94,8 +94,9 @@ class RuleRepository:
         rule = await self.get_rule(session, rule_id)
         if rule is not None:
             rule.updated_at = _now()
-        if rows:
-            await session.flush()
+        await session.flush()
+        if rule is not None:
+            await session.refresh(rule, ["updated_at"])
         return rows
 
     async def update_rule(
@@ -107,11 +108,17 @@ class RuleRepository:
         rule = await self.get_rule(session, rule_id)
         if rule is None:
             return None
-        for key, value in values.items():
-            if key in {"id", "created_at", "updated_at"}:
-                continue
-            if hasattr(rule, key):
-                setattr(rule, key, value)
+        changes = {
+            key: value
+            for key, value in values.items()
+            if key in ForwardRule.model_fields
+            and key not in {"id", "created_at", "updated_at"}
+            and getattr(rule, key) != value
+        }
+        if not changes:
+            return rule
+        for key, value in changes.items():
+            setattr(rule, key, value)
         rule.updated_at = _now()
         session.add(rule)
         await session.flush()
@@ -122,9 +129,9 @@ class RuleRepository:
         rule = await self.get_rule(session, rule_id)
         if rule is None:
             return False
-        rule.enabled = enabled
-        rule.updated_at = _now()
-        session.add(rule)
+        if rule.enabled != enabled:
+            rule.enabled = enabled
+            rule.updated_at = _now()
         return True
 
     async def count_rules(self, session: AsyncSession, *, enabled_only: bool = False) -> int:
@@ -141,6 +148,19 @@ class LogRepository:
         await session.flush()
         await session.refresh(log)
         return log
+
+    async def finish_pending_log(
+        self, session: AsyncSession, log: ForwardLog, status: ForwardStatus, reason: str | None
+    ) -> None:
+        await session.execute(
+            update(ForwardLog)
+            .where(
+                ForwardLog.id == log.id,
+                ForwardLog.created_at == log.created_at,
+                ForwardLog.status == ForwardStatus.PENDING.value,
+            )
+            .values(status=status.value, error_message=reason)
+        )
 
     async def recent_logs(
         self,

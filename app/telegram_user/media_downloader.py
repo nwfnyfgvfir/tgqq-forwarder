@@ -39,10 +39,13 @@ class TelegramMediaDownloader:
         self.account_id = account_id
         self.media_dir.mkdir(parents=True, exist_ok=True)
 
-    async def download(self, event: events.NewMessage.Event) -> Path | None:
+    def accepts(self, event: events.NewMessage.Event) -> bool:
         if not self.enabled or not event.message or not event.message.media:
-            return None
-        if is_link_preview_media(event.message) and not self.download_link_preview_media:
+            return False
+        return self.download_link_preview_media or not is_link_preview_media(event.message)
+
+    async def download(self, event: events.NewMessage.Event) -> Path | None:
+        if not self.accepts(event):
             return None
 
         size = getattr(getattr(event.message, "file", None), "size", None)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -17,6 +18,8 @@ from app.rules.service import ForwardRuleService
 from app.storage.db import Database
 from app.storage.models import ForwardRule, ForwardStatus, ForwardTarget
 from app.web.schemas import RuleCreateRequest, RuleResponse
+from app.weixin.models import WeixinApiError, WeixinCredentials
+from app.weixin.service import WeixinService
 from app.worker.forward_queue import ForwardQueue
 
 
@@ -359,9 +362,12 @@ async def test_rule_without_enabled_target_sends_nothing() -> None:
         ("pause", "已暂停"),
         ("replace", "已变更"),
         ("merge", "已变更"),
+        ("resubmit", None),
+        ("resubmit_regex", None),
+        ("resave", None),
     ],
 )
-async def test_queued_delivery_skips_obsolete_rule(tmp_path, change, reason) -> None:
+async def test_queued_delivery_revalidates_rule_versions(tmp_path, change, reason) -> None:
     db, service = await open_service(tmp_path)
     first_started = asyncio.Event()
     release_first = asyncio.Event()
@@ -375,7 +381,10 @@ async def test_queued_delivery_skips_obsolete_rule(tmp_path, change, reason) -> 
                 await release_first.wait()
 
     old = target("qq", "group", "old")
-    rule = (await service.create_or_merge_rule(make_rule(), [old])).rule
+    fields = {"source_chat_id": -100123}
+    if change == "resubmit_regex":
+        fields["text_include_regex"] = r"^h.llo$"
+    rule = (await service.create_or_merge_rule(make_rule(**fields), [old])).rule
     queue = ForwardQueue(Settings(), service, FakeQQSender(), router=Router())
     await queue.start()
 
@@ -396,16 +405,30 @@ async def test_queued_delivery_skips_obsolete_rule(tmp_path, change, reason) -> 
             await service.set_paused(True)
         elif change == "replace":
             await service.update_rule(rule.id, {}, [target("qq", "group", "new")])
-        else:
+        elif change == "merge":
             merged = await service.create_or_merge_rule(
-                make_rule(), [target("qq", "group", "old", enabled=False)]
+                make_rule(**fields), [target("qq", "group", "old", enabled=False)]
             )
             assert merged.rule.id == rule.id
+            assert merged.updated
+        elif change.startswith("resubmit"):
+            merged = await service.create_or_merge_rule(make_rule(**fields), [old])
+            assert merged.rule.id == rule.id
+            assert not merged.updated
+            assert merged.rule.updated_at == rule.updated_at
+        elif change == "resave":
+            refreshed = await service.update_rule(rule.id, {"source_chat_id": "-100123"}, [old])
+            assert refreshed.updated_at == rule.updated_at
 
         release_first.set()
         await asyncio.wait_for(queue.queue.join(), timeout=1)
-        assert calls == [(1, "old")]
         logs = await service.recent_logs()
+        if reason is None:
+            assert calls == [(1, "old"), (2, "old")]
+            assert [log.status for log in logs] == [ForwardStatus.SUCCESS.value] * 2
+            return
+
+        assert calls == [(1, "old")]
         assert [(log.tg_message_id, log.status, log.qq_target_id) for log in logs] == [
             (2, ForwardStatus.SKIPPED.value, "old"),
             (1, ForwardStatus.SUCCESS.value, "old"),
@@ -420,6 +443,129 @@ async def test_queued_delivery_skips_obsolete_rule(tmp_path, change, reason) -> 
         release_first.set()
         await queue.stop()
         await db.dispose()
+
+
+@pytest.fixture
+async def parked_weixin_forward(tmp_path):
+    db, rules = await open_service(tmp_path)
+    settings = Settings(
+        _env_file=None,
+        data_dir=tmp_path,
+        media_dir=tmp_path / "media",
+        weixin_state_dir=tmp_path / "weixin",
+        weixin_enabled=True,
+        weixin_pending_send_enabled=True,
+        weixin_send_min_interval_seconds=0,
+        weixin_send_retry_delays_seconds=[],
+    )
+    sender = FakeQQSender()
+
+    async def on_message(message):
+        await queue.enqueue(message)
+
+    weixin = WeixinService(settings, on_message)
+    weixin.client = SimpleNamespace(send_message=AsyncMock(return_value={}), aclose=AsyncMock())
+    weixin.state.credentials = WeixinCredentials(token="test", user_id="self")
+    queue = ForwardQueue(settings, rules, sender, weixin)
+    result = await rules.create_or_merge_rule(
+        make_rule(source_platform="telegram"), [target("weixin", "friend", "wxid_friend")]
+    )
+    await queue.start()
+    try:
+        await queue.enqueue(make_message(text="outbound text"))
+        await asyncio.wait_for(queue.queue.join(), timeout=2)
+        [pending] = await rules.recent_logs()
+        assert pending.status == ForwardStatus.PENDING.value
+        assert weixin.pending_count() == 1
+        yield weixin, rules, result.rule, pending
+    finally:
+        await queue.stop()
+        await weixin.stop()
+        await queue.router.close()
+        await db.dispose()
+
+
+@pytest.mark.parametrize(
+    ("change", "status", "reason"),
+    [
+        ("none", ForwardStatus.SUCCESS, None),
+        ("pause", ForwardStatus.SKIPPED, "已暂停"),
+        ("disable", ForwardStatus.SKIPPED, "已停用"),
+        ("delete", ForwardStatus.SKIPPED, "已删除"),
+        ("replace", ForwardStatus.SKIPPED, "已变更"),
+        ("expiry", ForwardStatus.FAILED, "已过期"),
+        ("error", ForwardStatus.FAILED, "send failed"),
+        ("missing_media", ForwardStatus.FAILED, "附件缓存已失效"),
+    ],
+)
+async def test_weixin_retry_updates_the_forward_log(
+    parked_weixin_forward, tmp_path, change, status, reason
+):
+    weixin, rules, rule, pending = parked_weixin_forward
+    if change == "pause":
+        await rules.set_paused(True)
+    elif change == "disable":
+        await rules.set_rule_enabled(rule.id, False)
+    elif change == "delete":
+        await rules.delete_rule(rule.id)
+    elif change == "replace":
+        await rules.update_rule(rule.id, {}, [target("weixin", "friend", "other")])
+    elif change == "expiry":
+        message = weixin._pending["wxid_friend"][0]
+        message.created_at -= weixin.settings.weixin_pending_send_ttl_seconds + 1
+    elif change == "error":
+        weixin.client.send_message.side_effect = WeixinApiError("send failed", errcode=1)
+    elif change == "missing_media":
+        weixin._pending["wxid_friend"][0].outbound.media_paths.append(tmp_path / "expired.png")
+
+    await weixin._handle_inbound({
+        "from_user_id": "wxid_friend",
+        "message_id": "token-refresh",
+        "context_token": "fresh-token",
+    })
+    await asyncio.wait_for(asyncio.gather(*weixin._flush_tasks), timeout=2)
+
+    [finished] = await rules.recent_logs()
+    assert finished.id == pending.id
+    assert finished.status == status.value
+    assert finished.qq_target_id == "wxid_friend"
+    assert weixin.pending_count() == 0
+    if reason is None:
+        assert finished.error_message is None
+    else:
+        assert reason in finished.error_message
+    if change in {"none", "error", "missing_media"}:
+        weixin.client.send_message.assert_awaited_once()
+    else:
+        weixin.client.send_message.assert_not_awaited()
+
+
+async def test_weixin_retry_rechecks_rule_after_rate_limit_wait(parked_weixin_forward, monkeypatch):
+    weixin, rules, _, pending = parked_weixin_forward
+    weixin.state.context_tokens["wxid_friend"] = "fresh-token"
+    weixin.settings.weixin_send_min_interval_seconds = 1
+    checked = asyncio.Event()
+    skip_reason = rules.delivery_skip_reason
+
+    async def observe_rule_check(rule):
+        reason = await skip_reason(rule)
+        checked.set()
+        return reason
+
+    monkeypatch.setattr(rules, "delivery_skip_reason", observe_rule_check)
+    await weixin._send_lock.acquire()
+    flush = asyncio.create_task(weixin._flush_pending("wxid_friend"))
+    try:
+        await asyncio.wait_for(checked.wait(), timeout=2)
+        await rules.set_paused(True)
+    finally:
+        weixin._send_lock.release()
+        await asyncio.wait_for(flush, timeout=2)
+
+    weixin.client.send_message.assert_not_awaited()
+    [finished] = await rules.recent_logs()
+    assert finished.id == pending.id
+    assert finished.status == ForwardStatus.SKIPPED.value
 
 
 async def test_forward_queue_bulk_loads_targets_including_legacy_rules(tmp_path) -> None:

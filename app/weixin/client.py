@@ -29,6 +29,7 @@ from app.weixin.models import (
     DEFAULT_CDN_BASE_URL,
     SESSION_TIMEOUT_ERRCODE,
     WeixinApiError,
+    WeixinMediaTooLarge,
     WeixinSessionExpired,
 )
 
@@ -341,19 +342,41 @@ class WeixinIlinkClient:
         )
         return download_param
 
-    async def download_media(self, *, encrypted_query_param: str, aes_key: str) -> bytes:
+    async def download_media(
+        self, *, encrypted_query_param: str, aes_key: str, max_bytes: int = 0
+    ) -> bytes:
         url = self._build_cdn_download_url(encrypted_query_param)
+        cipher_limit = aes_padded_size(max_bytes) if max_bytes > 0 else None
+        headers = {"Accept-Encoding": "identity"} if cipher_limit is not None else None
+        encrypted = bytearray()
+        too_large = f"微信媒体超过大小限制（{max_bytes} 字节）"
         try:
-            response = await self._http.get(url, timeout=self.api_timeout_seconds)
+            async with self._http.stream(
+                "GET", url, headers=headers, timeout=self.api_timeout_seconds
+            ) as response:
+                if response.status_code >= 400:
+                    raise WeixinApiError(f"下载媒体失败：HTTP {response.status_code}")
+                if cipher_limit is not None:
+                    encoding = response.headers.get("content-encoding", "identity").strip().lower()
+                    if encoding not in {"", "identity"}:
+                        raise WeixinApiError("下载媒体失败：CDN 返回了压缩响应")
+                    declared_size = _as_int(response.headers.get("content-length"))
+                    if declared_size is not None and declared_size > cipher_limit:
+                        raise WeixinMediaTooLarge(too_large)
+                async for chunk in response.aiter_bytes():
+                    if cipher_limit is not None and len(encrypted) + len(chunk) > cipher_limit:
+                        raise WeixinMediaTooLarge(too_large)
+                    encrypted.extend(chunk)
         except httpx.HTTPError as exc:
             raise WeixinApiError(
                 f"下载媒体失败：{type(exc).__name__}: {exc}",
                 transient=isinstance(exc, httpx.TimeoutException | httpx.TransportError),
             ) from exc
-        if response.status_code >= 400:
-            raise WeixinApiError(f"下载媒体失败：HTTP {response.status_code}")
         key = parse_media_aes_key(aes_key)
-        return decrypt_media(key, response.content)
+        content = decrypt_media(key, bytes(encrypted))
+        if cipher_limit is not None and len(content) > max_bytes:
+            raise WeixinMediaTooLarge(too_large)
+        return content
 
     async def upload_and_build_media_payload(
         self,

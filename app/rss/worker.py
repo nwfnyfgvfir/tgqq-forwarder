@@ -7,8 +7,10 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from itertools import batched
 
-from sqlalchemy import select, union_all, update
+from sqlalchemy import insert, select, union_all, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 
 from app.config import Settings
@@ -30,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 # 首次建立基线时被跳过的条目，重新评估关键词时不补发，避免建订阅时的旧文章被灌进频道。
 BASELINE_SKIP_REASON = "首次基线未发送"
+_ENTRY_BATCH_SIZE = 500
 
 
 class RssWorker:
@@ -489,11 +492,12 @@ class RssWorker:
                 select(RssEntry.entry_key).where(RssEntry.subscription_id == stored.id),
                 select(RssSeenEntry.entry_key).where(RssSeenEntry.subscription_id == stored.id),
             ).subquery()
-            for batch in batched(dict.fromkeys(keys), 500):
+            for batch in batched(dict.fromkeys(keys), _ENTRY_BATCH_SIZE):
                 rows = await session.scalars(
                     select(seen.c.entry_key).where(seen.c.entry_key.in_(batch))
                 )
                 existing.update(rows)
+            new_entries = []
             for entry, entry_key in zip(result.entries, keys, strict=True):
                 if entry_key in existing:
                     continue
@@ -509,25 +513,47 @@ class RssWorker:
                     )
                     if not send:
                         reason = reason or BASELINE_SKIP_REASON
-                row = RssEntry(
-                    subscription_id=stored.id,
-                    entry_key=entry_key,
-                    feed_title=result.feed_title,
-                    title=entry.title,
-                    link=entry.link,
-                    summary=entry.summary,
-                    published_at=entry.published_at,
-                    status="pending" if send else "skipped",
-                    skip_reason=None if send else reason,
+                new_entries.append(
+                    {
+                        "subscription_id": stored.id,
+                        "entry_key": entry_key,
+                        "feed_title": result.feed_title,
+                        "title": entry.title,
+                        "link": entry.link,
+                        "summary": entry.summary,
+                        "published_at": entry.published_at,
+                        "status": "pending" if send else "skipped",
+                        "skip_reason": None if send else reason,
+                        "created_at": utc_now(),
+                    }
                 )
-                try:
-                    async with session.begin_nested():
-                        session.add(row)
-                        await session.flush()
-                except IntegrityError:
-                    # DB 唯一约束兜底；不意味着多 worker 部署可安全发布。
-                    pass
+            await self._insert_feed_entries(session, new_entries)
             stored.initialized = True
+
+    @staticmethod
+    async def _insert_feed_entries(session: AsyncSession, entries: list[dict]) -> None:
+        table = RssEntry.__table__
+        if session.get_bind().dialect.name == "sqlite":
+            statement = sqlite_insert(table).on_conflict_do_nothing(
+                index_elements=[table.c.subscription_id, table.c.entry_key]
+            )
+            for batch in batched(entries, _ENTRY_BATCH_SIZE):
+                await session.execute(statement, list(batch))
+            return
+
+        statement = insert(table)
+        for batch in batched(entries, _ENTRY_BATCH_SIZE):
+            try:
+                async with session.begin_nested():
+                    await session.execute(statement, list(batch))
+            except IntegrityError:
+                # 其他数据库逐条重试冲突的批次，保留同批中的新条目。
+                for entry in batch:
+                    try:
+                        async with session.begin_nested():
+                            await session.execute(statement, entry)
+                    except IntegrityError:
+                        pass
 
     async def _publish_pending(self, subscription_id: int) -> None:
         if not getattr(self.publisher, "configured", True):

@@ -9,7 +9,7 @@ import pytest
 
 from app.weixin.client import WeixinIlinkClient, build_text_item
 from app.weixin.crypto import decrypt_media, encrypt_media
-from app.weixin.models import WeixinApiError, WeixinSessionExpired
+from app.weixin.models import WeixinApiError, WeixinMediaTooLarge, WeixinSessionExpired
 
 
 def make_client(handler, *, token: str | None = "bot-token") -> WeixinIlinkClient:
@@ -222,6 +222,52 @@ async def test_media_upload_encrypts_and_download_decrypts(tmp_path) -> None:
         aes_key=str(media["aes_key"]),
     )
     assert downloaded == raw
+
+
+@pytest.mark.parametrize("declared_size, chunks_read", [(None, 2), ("1", 2), ("100", 0)])
+async def test_download_media_stops_on_streaming_size_limit(declared_size, chunks_read) -> None:
+    class DownloadStream(httpx.AsyncByteStream):
+        reads = 0
+        closed = False
+
+        async def __aiter__(self):
+            for size in (16, 32, 16):
+                self.reads += 1
+                yield b"x" * size
+
+        async def aclose(self):
+            self.closed = True
+
+    stream = DownloadStream()
+
+    def handler(request):
+        assert request.headers["accept-encoding"] == "identity"
+        headers = {"content-length": declared_size} if declared_size is not None else {}
+        return httpx.Response(200, stream=stream, headers=headers)
+
+    client = make_client(handler)
+    with pytest.raises(WeixinMediaTooLarge):
+        await client.download_media(encrypted_query_param="param", aes_key="ab" * 16, max_bytes=16)
+
+    assert stream.reads == chunks_read
+    assert stream.closed
+
+
+@pytest.mark.parametrize("size", [16, 17])
+async def test_download_media_respects_plaintext_limit_with_same_ciphertext_size(size) -> None:
+    key = bytes(range(16))
+    raw = b"x" * size
+    client = make_client(lambda _: httpx.Response(200, content=encrypt_media(key, raw)))
+
+    if size == 16:
+        assert await client.download_media(
+            encrypted_query_param="param", aes_key=key.hex(), max_bytes=16
+        ) == raw
+    else:
+        with pytest.raises(WeixinMediaTooLarge):
+            await client.download_media(
+                encrypted_query_param="param", aes_key=key.hex(), max_bytes=16
+            )
 
 
 async def test_upload_requires_upload_param(tmp_path) -> None:

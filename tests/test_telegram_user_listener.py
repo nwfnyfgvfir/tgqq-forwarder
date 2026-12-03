@@ -7,6 +7,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.config import Settings, TelegramAccountConfig
+from app.rules.service import ForwardRuleService
+from app.storage.db import Database
+from app.storage.models import ForwardRule
 from app.telegram_user.client import TelegramUserListener
 
 
@@ -49,6 +52,44 @@ def media_event(message_id, download_media, *, grouped_id=None):
         get_chat=AsyncMock(return_value=None),
         get_sender=AsyncMock(return_value=None),
     )
+
+
+async def test_listener_prefilters_media_by_source_and_preserves_matching_album(
+    receiving_listener, tmp_path
+) -> None:
+    listener, _, callback = receiving_listener
+    db = Database(f"sqlite+aiosqlite:///{tmp_path / 'rules.db'}")
+    await db.init()
+    rules = ForwardRuleService(db)
+    listener.source_may_match = rules.telegram_source_may_match
+    download = AsyncMock(side_effect=[str(tmp_path / "one.png"), str(tmp_path / "two.png")])
+
+    def make_rule(**fields):
+        return ForwardRule(name="album", qq_target_id="group", message_template="{text}", **fields)
+
+    try:
+        await rules.create_rule(make_rule(source_platform="weixin", source_chat_id=-100123))
+        await rules.create_rule(make_rule(source_account_id="different", source_chat_id=-100123))
+        await rules.create_rule(make_rule(source_chat_id=-100123, enabled=False))
+        await rules.create_rule(make_rule(source_chat_id=-100456))
+        await listener._handle_new_message(media_event(1, download))
+        download.assert_not_awaited()
+        callback.assert_not_awaited()
+
+        matching_rule = await rules.create_rule(
+            make_rule(source_chat_id="-100123", text_include_regex="图片 3")
+        )
+        await listener._handle_new_message(media_event(2, download, grouped_id=20))
+        await listener._handle_new_message(media_event(3, download, grouped_id=20))
+        await listener.album_buffer.flush_all()
+
+        assert download.await_count == 2
+        callback.assert_awaited_once()
+        album = callback.await_args.args[0]
+        assert album.media_paths == [tmp_path / "one.png", tmp_path / "two.png"]
+        assert [rule.id for rule in await rules.matching_rules(album)] == [matching_rule.id]
+    finally:
+        await db.dispose()
 
 
 async def test_stop_waits_for_inbound_download_before_flushing_album(

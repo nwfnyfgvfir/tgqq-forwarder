@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 
@@ -46,6 +47,7 @@ class ForwardRuleService:
         self.settings = SettingRepository()
         self.matcher = RuleMatcher()
         self.formatter = MessageFormatter()
+        self._rule_write_lock = asyncio.Lock()
 
     async def is_paused(self) -> bool:
         async with self.db.session() as session:
@@ -80,6 +82,20 @@ class ForwardRuleService:
             rules = await self.rules.list_rules(session, enabled_only=True)
         return [rule for rule in rules if self.matcher.matches(rule, message)]
 
+    async def telegram_source_may_match(self, account_id: str, chat_id: int | None) -> bool:
+        stmt = select(ForwardRule.source_chat_id).where(
+            ForwardRule.enabled.is_(True),
+            ForwardRule.source_platform.is_(None)
+            | ForwardRule.source_platform.in_(("", Platform.TELEGRAM.value)),
+            ForwardRule.source_account_id.is_(None) | (ForwardRule.source_account_id == account_id),
+        )
+        chat_key = id_key(chat_id)
+        async with self.db.session() as session:
+            candidates = await session.scalars(stmt)
+            return any(
+                candidate is None or id_key(candidate) == chat_key for candidate in candidates
+            )
+
     async def targets_for(self, rule: ForwardRule) -> list[ForwardTarget]:
         """规则的启用目标；旧规则没有目标行时按历史列合成一个，行为不变。"""
         if rule.id is None:
@@ -108,7 +124,7 @@ class ForwardRuleService:
         return result
 
     async def create_rule(self, rule: ForwardRule) -> ForwardRule:
-        async with self.db.session() as session:
+        async with self._rule_write_lock, self.db.session() as session:
             return await self.rules.create_rule(session, rule)
 
     async def create_or_merge_rule(
@@ -118,7 +134,7 @@ class ForwardRuleService:
     ) -> CreateRuleResult:
         requested = self._normalized_targets(rule, targets)
         self._apply_legacy_target(rule, requested)
-        async with self.db.session() as session:
+        async with self._rule_write_lock, self.db.session() as session:
             existing_rules = await self.rules.list_rules(session)
             existing_targets = await self.rules.list_targets(
                 session, [int(item.id) for item in existing_rules if item.id is not None]
@@ -151,32 +167,27 @@ class ForwardRuleService:
                 )
 
             primary = duplicates[0]
+            primary_id = int(primary.id or 0)
             include_patterns = [duplicate.text_include_regex for duplicate in duplicates]
             include_patterns.append(rule.text_include_regex)
             merged_pattern = self._merged_text_include_regex(include_patterns)
             pattern_changed = primary.text_include_regex != merged_pattern
-            if pattern_changed:
-                primary.text_include_regex = merged_pattern
-                session.add(primary)
+            primary_targets = grouped.get(primary_id) or [legacy_target(primary)]
+            targets_changed = not self._same_target_configuration(primary_targets, requested)
 
             removed_duplicate_count = 0
-            requested_keys = [self._target_key(item) for item in requested]
-            merged_targets = list(requested)
-            for duplicate in duplicates:
-                dup_rows = await self.rules.list_targets(session, [int(duplicate.id or 0)])
-                for row in dup_rows or [legacy_target(duplicate)]:
-                    if not any(self._same_target(row, item) for item in merged_targets):
-                        merged_targets.append(row)
             for duplicate in duplicates[1:]:
                 if duplicate.id is not None and await self.rules.delete_rule(session, duplicate.id):
                     removed_duplicate_count += 1
 
-            await self.rules.replace_targets(session, int(primary.id or 0), merged_targets)
-            self._apply_legacy_target(primary, merged_targets)
-            session.add(primary)
-            await session.flush()
-            await session.refresh(primary)
-            targets_changed = [self._target_key(item) for item in merged_targets] != requested_keys
+            if targets_changed:
+                await self.rules.replace_targets(session, primary_id, requested)
+            if pattern_changed or targets_changed:
+                await self.rules.update_rule(
+                    session,
+                    primary_id,
+                    {**self._legacy_target_values(requested), "text_include_regex": merged_pattern},
+                )
             return CreateRuleResult(
                 rule=primary,
                 created=False,
@@ -195,15 +206,23 @@ class ForwardRuleService:
         values: dict[str, object],
         targets: list[ForwardTarget] | None = None,
     ) -> ForwardRule | None:
-        async with self.db.session() as session:
+        async with self._rule_write_lock, self.db.session() as session:
             rule = await self.rules.get_rule(session, rule_id)
             if rule is None:
                 return None
             if targets is not None:
                 normalized = self._normalized_targets(rule, targets)
-                self._apply_legacy_target(rule, normalized)
+                current = await self.rules.list_targets(session, [rule_id]) or [legacy_target(rule)]
+                if not self._same_target_configuration(current, normalized):
+                    await self.rules.replace_targets(session, rule_id, normalized)
                 values = {**values, **self._legacy_target_values(normalized)}
-                await self.rules.replace_targets(session, rule_id, normalized)
+            values = {
+                key: value
+                for key, value in values.items()
+                if key not in {"source_chat_id", "source_sender_id"}
+                or id_key(value) is None
+                or id_key(getattr(rule, key)) != id_key(value)
+            }
             return await self.rules.update_rule(session, rule_id, values)
 
     async def duplicate_rule(
@@ -213,7 +232,7 @@ class ForwardRuleService:
         name: str | None = None,
         enabled: bool | None = None,
     ) -> ForwardRule | None:
-        async with self.db.session() as session:
+        async with self._rule_write_lock, self.db.session() as session:
             source = await self.rules.get_rule(session, rule_id)
             if source is None:
                 return None
@@ -248,11 +267,11 @@ class ForwardRuleService:
             return created
 
     async def delete_rule(self, rule_id: int) -> bool:
-        async with self.db.session() as session:
+        async with self._rule_write_lock, self.db.session() as session:
             return await self.rules.delete_rule(session, rule_id)
 
     async def set_rule_enabled(self, rule_id: int, enabled: bool) -> bool:
-        async with self.db.session() as session:
+        async with self._rule_write_lock, self.db.session() as session:
             return await self.rules.set_enabled(session, rule_id, enabled)
 
     async def list_rules(
@@ -279,8 +298,13 @@ class ForwardRuleService:
         )
 
     @classmethod
-    def _same_target(cls, left: ForwardTarget, right: ForwardTarget) -> bool:
-        return cls._target_key(left) == cls._target_key(right)
+    def _same_target_configuration(
+        cls, current: list[ForwardTarget], requested: list[ForwardTarget]
+    ) -> bool:
+        def configuration(target: ForwardTarget) -> tuple:
+            return (*cls._target_key(target), target.enabled, target.guild_id, target.channel_id)
+
+        return [configuration(row) for row in current] == [configuration(row) for row in requested]
 
     @classmethod
     def _same_target_set(cls, left: list[ForwardTarget], right: list[ForwardTarget]) -> bool:
@@ -385,12 +409,15 @@ class ForwardRuleService:
 
     @staticmethod
     def _can_merge_text_include(left: str | None, right: str | None) -> bool:
-        return (left is None or is_keyword_text_include_regex(left)) and (
-            right is None or is_keyword_text_include_regex(right)
+        return left == right or (
+            (left is None or is_keyword_text_include_regex(left))
+            and (right is None or is_keyword_text_include_regex(right))
         )
 
     @staticmethod
     def _merged_text_include_regex(patterns: list[str | None]) -> str | None:
+        if patterns and all(pattern == patterns[0] for pattern in patterns):
+            return patterns[0]
         keywords: list[str] = []
         seen: set[str] = set()
         has_no_keyword_rule = False
@@ -422,7 +449,7 @@ class ForwardRuleService:
         forwarded_text: str | None = None,
         error_message: str | None = None,
         target: ForwardTarget | None = None,
-    ) -> None:
+    ) -> ForwardLog:
         resolved = target if target is not None else (legacy_target(rule) if rule else None)
         log = ForwardLog(
             rule_id=rule.id if rule else None,
@@ -442,4 +469,10 @@ class ForwardRuleService:
             forwarded_text=forwarded_text,
         )
         async with self.db.session() as session:
-            await self.logs.add_log(session, log)
+            return await self.logs.add_log(session, log)
+
+    async def finish_pending_forward_log(
+        self, log: ForwardLog, status: ForwardStatus, reason: str | None
+    ) -> None:
+        async with self.db.session() as session:
+            await self.logs.finish_pending_log(session, log, status, reason)
