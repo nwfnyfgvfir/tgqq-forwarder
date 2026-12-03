@@ -1,6 +1,6 @@
-import { api } from '../api.js?v=20261029-rsskw';
-import { emptyState, escapeHtml, formatDate, pageHeader, statusPill } from '../components.js?v=20261029-rsskw';
-import { refreshSubscriptions, state } from '../state.js?v=20261029-rsskw';
+import { api } from '../api.js?v=20261203-miniapp';
+import { emptyState, escapeHtml, formatDate, pageHeader, statusPill } from '../components.js?v=20261203-miniapp';
+import { refreshSubscriptions, state } from '../state.js?v=20261203-miniapp';
 
 const DEFAULT_TEMPLATE = '━━━━━━━━━━━━━━\n📡 {subscription_name}\n🕒 {published_at}\n\n# {title}\n\n{summary}\n\n┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n🌐 译文\n{translation}\n\n🔗 {link}';
 const ui = {
@@ -28,9 +28,6 @@ function activeView(view) {
 }
 
 function errorText(error) {
-  if (Array.isArray(error?.detail)) {
-    return error.detail.map((item) => `${(item.loc || []).filter((part) => part !== 'body').join('.')}: ${item.msg || '配置无效'}`).join('；');
-  }
   return error?.message || '请求失败，请重试';
 }
 
@@ -55,7 +52,7 @@ function statusBar(current) {
   if (status) {
     if (!status.enabled) notices.push('RSS 功能已关闭：自动抓取与发布不会运行；仍可管理订阅和预览，检查与重试不可用。');
     if (!status.publisher_configured) notices.push('发布 Bot 未配置：可保存订阅、预览和检查抓取，但不会发布到 Telegram。');
-    if (status.publishing_paused) notices.push('发布已暂停：不会发送到 Telegram；检查仅提交抓取任务，不代表已发布。');
+    if (status.publishing_paused) notices.push('自动发布已暂停。手动试发仍会尝试将最新条目发送到目标频道。');
     if (!status.worker_running) notices.push('RSS 工作器未运行：已提交的检查与重试需等待工作器恢复。');
     if (!status.telegram_ready) notices.push('Telegram 监听尚未就绪：RSS 发布到频道后，TG → QQ 转发需等待监听账号连接。');
     if (status.last_worker_error) notices.push(`工作器错误：${status.last_worker_error}`);
@@ -100,7 +97,7 @@ function card(subscription) {
     ${keywordChips(subscription)}
     ${subscription.last_error ? `<p class="rss-error-text rss-last-error">最近错误：${escapeHtml(subscription.last_error)}</p>` : ''}
     <div class="card-actions">
-      ${[['edit', '编辑'], ['toggle', subscription.enabled ? '停用' : '启用'], ['check', '立即检查'], ['test', '立即试发'], ...(subscription.failed_count > 0 ? [['retry', '重试失败']] : []), ['reevaluate', '按关键词重判'], ['history', '条目历史'], ['rule', '配置QQ转发规则'], ['delete', '删除']].map(([action, label]) => `<button type="button" ${busy ? 'disabled' : ''} class="${action === 'delete' ? 'danger' : ''}" data-rss-action="${action}" data-id="${escapeHtml(id)}">${label}</button>`).join('')}
+      ${[['edit', '编辑'], ['toggle', subscription.enabled ? '停用' : '启用'], ['check', '立即检查'], ['test', `试发到 ${subscription.tg_chat_id}`], ...(subscription.failed_count > 0 ? [['retry', '重试失败']] : []), ['reevaluate', '按关键词重判'], ['history', '条目历史'], ['rule', '配置QQ转发规则'], ['delete', '删除']].map(([action, label]) => `<button type="button" ${busy ? 'disabled' : ''} class="${action === 'delete' ? 'danger' : ''}" data-rss-action="${action}" data-id="${escapeHtml(id)}">${escapeHtml(label)}</button>`).join('')}
     </div>
     <p class="rss-card-notice ${notice?.error ? 'rss-error-text' : 'muted'}" role="status" data-rss-notice>${escapeHtml(busy ? ui.busy.get(id) : notice?.text || '')}</p>
   </article>`;
@@ -174,7 +171,7 @@ function editor(current) {
         <p id="rss-target-change" class="rss-warnings" hidden>修改目标后，待发送条目会走新目标；已发布条目不会重发。</p>
         <details class="rss-disclosure"><summary>从监听账号搜索频道</summary>
           <p class="muted">搜索的是监听账号可见频道，不是发布 Bot 的频道列表；选择后填入数字 ID。</p>
-          <div class="grid-2"><label for="rss-listener-account">监听账号<select id="rss-listener-account" name="listener_account">${option('', '任意监听账号', draft.listener_account)}${(current.options?.telegram_account_ids || []).map((account) => option(account, account, draft.listener_account)).join('')}</select></label><label for="rss-dialog-query">频道名称或 ID<input id="rss-dialog-query" name="dialog_query" value="${escapeHtml(draft.dialog_query)}" /></label></div>
+          <div class="grid-2"><label for="rss-listener-account">监听账号<select id="rss-listener-account" name="listener_account">${option('', '任意监听账号', draft.listener_account)}${(current.options?.telegram_account_ids || []).map((account) => option(account, account, draft.listener_account)).join('')}</select></label><label for="rss-dialog-query">频道名称或 ID<input id="rss-dialog-query" name="dialog_query" type="search" enterkeyhint="search" value="${escapeHtml(draft.dialog_query)}" /></label></div>
           <button type="button" data-rss-action="search">搜索频道</button><div id="rss-dialog-results" class="choice-list" role="status"></div>
         </details>
         <label class="switch-line" for="rss-enabled"><input id="rss-enabled" name="enabled" type="checkbox" ${draft.enabled ? 'checked' : ''} /> 保存后启用订阅</label>
@@ -272,6 +269,7 @@ function updateFocusedCard(view, current) {
   } else if (newError) focusedCard.querySelector('.card-actions').before(newError.cloneNode(true));
   const toggle = focusedCard.querySelector('[data-rss-action="toggle"]');
   if (toggle) toggle.textContent = subscription.enabled ? '停用' : '启用';
+  focusedCard.querySelector('[data-rss-action="test"]').textContent = fresh.querySelector('[data-rss-action="test"]').textContent;
   const retry = focusedCard.querySelector('[data-rss-action="retry"]');
   if (subscription.failed_count > 0 && !retry) {
     focusedCard.querySelector('[data-rss-action="history"]').before(fresh.querySelector('[data-rss-action="retry"]').cloneNode(true));
@@ -392,6 +390,11 @@ function bindForm(form, view) {
     }
   });
   form.querySelector('#rss-advanced').addEventListener('toggle', (event) => { ui.advanced = event.target.open; });
+  form.elements.dialog_query.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (!event.repeat) form.querySelector('[data-rss-action="search"]').click();
+  });
   form.addEventListener('submit', (event) => { event.preventDefault(); submitForm(view, false); });
 }
 
@@ -499,12 +502,12 @@ async function cardAction(view, subscription, action, navigate) {
   if (ui.busy.has(id)) return;
   if (action === 'rule') {
     const chat = String(subscription.tg_chat_id);
-    if (!/^-[1-9]\d*$/.test(chat) || !Number.isSafeInteger(Number(chat))) {
+    if (!/^-[1-9]\d*$/.test(chat)) {
       ui.notices.set(id, { error: true, text: '@username 不能作为 source_chat_id。请编辑订阅，从监听账号搜索频道并选择数字 ID，再配置 QQ 转发规则。' });
       paintCard(view, id);
       return;
     }
-    navigate('studio', { rule: { source_chat_id: Number(chat), source_chat_type: 'channel', source_sender_is_bot: null, match_mode: 'all', message_template: '{text}', name: `RSS ${subscription.name}`.slice(0, 120) } });
+    navigate('studio', { rule: { source_platform: 'telegram', source_chat_id: chat, source_chat_type: 'channel', source_sender_is_bot: null, match_mode: 'all', message_template: '{text}', name: `RSS ${subscription.name}`.slice(0, 120) } });
     return;
   }
   if (action === 'history') {

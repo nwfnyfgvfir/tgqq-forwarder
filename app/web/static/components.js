@@ -41,7 +41,7 @@ export function statTile(label, value, hint, state = 'neutral') {
     <article class="stat-tile stat-${state}">
       <span>${escapeHtml(label)}</span>
       <strong>${escapeHtml(value)}</strong>
-      <em>${escapeHtml(hint || '')}</em>
+      ${hint ? `<em>${escapeHtml(hint)}</em>` : ''}
     </article>
   `;
 }
@@ -50,11 +50,11 @@ export function pageHeader(kicker, title, body, actionHtml = '') {
   return `
     <header class="page-header">
       <div>
-        <p class="kicker">${escapeHtml(kicker)}</p>
+        ${kicker ? `<p class="kicker">${escapeHtml(kicker)}</p>` : ''}
         <h1>${escapeHtml(title)}</h1>
-        <p>${escapeHtml(body)}</p>
+        ${body ? `<p>${escapeHtml(body)}</p>` : ''}
       </div>
-      <div class="header-actions">${actionHtml}</div>
+      ${actionHtml ? `<div class="header-actions">${actionHtml}</div>` : ''}
     </header>
   `;
 }
@@ -71,7 +71,7 @@ export function emptyState(title, body, actionHtml = '') {
 }
 
 export function navItem(id, label, icon, active) {
-  return `<button class="nav-item ${active ? 'active' : ''}" data-route="${id}"><span>${icon}</span>${escapeHtml(label)}</button>`;
+  return `<button type="button" class="nav-item ${active ? 'active' : ''}" data-route="${id}"${active ? ' aria-current="page"' : ''}><span aria-hidden="true">${icon}</span>${escapeHtml(label)}</button>`;
 }
 
 export function renderShell(inner, state) {
@@ -93,7 +93,7 @@ export function renderShell(inner, state) {
           <b>TGQQ</b>
           <span>Forwarder</span>
         </div>
-        <nav>${nav}</nav>
+        <nav aria-label="主导航">${nav}</nav>
         <footer>
           <span>操作者</span>
           <strong>${escapeHtml(name)}</strong>
@@ -110,7 +110,13 @@ export function renderShell(inner, state) {
 export function errorBanner(error) {
   const message = error?.message || String(error || '未知错误');
   const code = error?.code ? ` · ${error.code}` : '';
-  return `<div class="error-banner">请求失败${escapeHtml(code)}：${escapeHtml(message)}</div>`;
+  return `<div class="error-banner" role="alert">请求失败${escapeHtml(code)}：${escapeHtml(message)}</div>`;
+}
+
+export function updateNotice(node, notice) {
+  const text = notice?.text || '';
+  if (node.textContent !== text) node.textContent = text;
+  node.classList.toggle('action-error', Boolean(notice?.error));
 }
 
 export function ruleTargetsOf(rule) {
@@ -119,6 +125,8 @@ export function ruleTargetsOf(rule) {
     platform: rule?.target_platform || 'qq',
     target_type: rule?.qq_target_type || 'group',
     target_id: rule?.qq_target_id || '',
+    guild_id: rule?.qq_guild_id || '',
+    channel_id: rule?.qq_channel_id || '',
     enabled: true,
   }];
 }
@@ -151,6 +159,7 @@ export function ruleCard(rule) {
         <button data-action="toggle" data-id="${rule.id}" data-enabled="${rule.enabled ? 'false' : 'true'}">${rule.enabled ? '禁用' : '启用'}</button>
         <button class="danger" data-action="delete" data-id="${rule.id}">删除</button>
       </div>
+      <p class="action-notice" data-rule-notice role="status"></p>
     </article>
   `;
 }

@@ -1,12 +1,15 @@
-import { api } from './api.js?v=20261029-rsskw';
-import { renderShell } from './components.js?v=20261029-rsskw';
-import { bootstrapData, navigate, refreshLogs, refreshRules, refreshStatus, refreshSubscriptions, setState, state, subscribe } from './state.js?v=20261029-rsskw';
-import { renderDashboard } from './views/dashboard.js?v=20261029-rsskw';
-import { renderLogs } from './views/logs.js?v=20261029-rsskw';
-import { filterRules, renderRules } from './views/rules.js?v=20261029-rsskw';
-import { bindRuleStudio, renderRuleStudio } from './views/rule-studio.js?v=20261030-qqskip';
-import { renderSystem, bindSystem } from './views/system.js?v=20261111-backup';
-import { bindSubscriptions, canRefreshSubscriptions, renderSubscriptions, updateSubscriptions } from './views/subscriptions.js?v=20261112-ai-detection';
+import { api } from './api.js?v=20261203-miniapp';
+import { renderShell } from './components.js?v=20261203-miniapp';
+import {
+  applyPauseStatus, bootstrapData, navigate, refreshLogs, refreshRecentLogs,
+  refreshRules, refreshStatus, refreshSubscriptions, setState, state, subscribe,
+} from './state.js?v=20261203-miniapp';
+import { renderDashboard, updateDashboard } from './views/dashboard.js?v=20261203-miniapp';
+import { renderLogs, updateLogs } from './views/logs.js?v=20261203-miniapp';
+import { bindRules, renderRules, updateRules } from './views/rules.js?v=20261203-miniapp';
+import { bindRuleStudio, renderRuleStudio } from './views/rule-studio.js?v=20261203-miniapp';
+import { bindSystem, renderSystem, updateSystem } from './views/system.js?v=20261203-miniapp';
+import { bindSubscriptions, canRefreshSubscriptions, renderSubscriptions, updateSubscriptions } from './views/subscriptions.js?v=20261203-miniapp';
 
 const tg = window.Telegram?.WebApp;
 const root = document.querySelector('#app');
@@ -33,91 +36,96 @@ function applyTelegramTheme() {
   tg?.setBackgroundColor?.(background);
 }
 
-function render(_current, patch) {
-  if (patch && Object.keys(patch).every((key) => key.startsWith('rss')) && state.route !== 'subscriptions') return;
-  if (state.route === 'subscriptions' && root.querySelector('#subscriptions-view')) {
-    updateSubscriptions(root, state);
+const views = {
+  dashboard: renderDashboard,
+  rules: renderRules,
+  studio: renderRuleStudio,
+  logs: renderLogs,
+  subscriptions: renderSubscriptions,
+  system: renderSystem,
+};
+
+function render(current, patch) {
+  const { route, loading } = current;
+  if ('route' in patch || 'loading' in patch) {
+    // Only navigation or bootstrap replaces the form and the rest of the page.
+    const inner = loading
+      ? '<section class="launch-screen"><h1>正在加载管理台…</h1></section>'
+      : (views[route] || renderDashboard)(current);
+    root.innerHTML = renderShell(inner, current);
+    if ('route' in patch) window.scrollTo(0, 0);
+    if (route === 'dashboard') tg?.BackButton.hide();
+    else tg?.BackButton.show();
+    if (loading) return;
+    mountPage(route, current, 'route' in patch);
     return;
   }
-  let inner;
-  if (state.loading && !state.status) {
-    inner = '<section class="launch-screen"><div class="orb"></div><h1>正在校验 Telegram 安全信号</h1><p>initData → HMAC → 管理员白名单</p></section>';
-  } else if (state.route === 'dashboard') {
-    inner = renderDashboard(state);
-  } else if (state.route === 'studio') {
-    inner = renderRuleStudio(state);
-  } else if (state.route === 'rules') {
-    inner = renderRules(state);
-  } else if (state.route === 'logs') {
-    inner = renderLogs(state);
-  } else if (state.route === 'subscriptions') {
-    inner = renderSubscriptions(state);
-  } else if (state.route === 'system') {
-    inner = renderSystem(state);
-  } else {
-    inner = renderDashboard(state);
-  }
-  root.innerHTML = renderShell(inner, state);
-  bindPage();
-  if (tg) {
-    if (state.route === 'dashboard') tg.BackButton.hide();
-    else tg.BackButton.show();
+  if (loading) return;
+  if (route === 'dashboard') updateDashboard(root, current, patch);
+  if (route === 'rules') updateRules(root, current, patch);
+  if (route === 'logs' && ('logs' in patch || 'logsLoading' in patch)) updateLogs(root, current);
+  if (route === 'system' && ('status' in patch || 'statusError' in patch)) updateSystem(root, current);
+  if (route === 'subscriptions' && Object.keys(patch).some((key) => key.startsWith('rss'))) {
+    updateSubscriptions(root, current);
   }
 }
 
-function bindPage() {
-  root.querySelectorAll('[data-route]').forEach((button) => {
-    button.addEventListener('click', () => navigate(button.dataset.route));
-  });
-  root.querySelectorAll('[data-action="pause"]').forEach((button) => {
-    button.addEventListener('click', async () => {
-      const paused = button.dataset.paused === 'true';
-      await api.pause(paused);
-      tg?.HapticFeedback?.notificationOccurred?.('success');
-      await refreshStatus();
-    });
-  });
-  root.querySelectorAll('[data-action="edit"]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const rule = state.rules.find((item) => String(item.id) === String(button.dataset.id));
-      navigate('studio', { rule });
-    });
-  });
-  root.querySelectorAll('[data-action="duplicate"]').forEach((button) => {
-    button.addEventListener('click', async () => {
-      await api.duplicateRule(button.dataset.id, { enabled: false });
-      tg?.HapticFeedback?.notificationOccurred?.('success');
-      await refreshRules();
-    });
-  });
-  root.querySelectorAll('[data-action="toggle"]').forEach((button) => {
-    button.addEventListener('click', async () => {
-      await api.setRuleEnabled(button.dataset.id, button.dataset.enabled === 'true');
-      tg?.HapticFeedback?.impactOccurred?.('light');
-      await refreshRules();
-      await refreshStatus();
-    });
-  });
-  root.querySelectorAll('[data-action="delete"]').forEach((button) => {
-    button.addEventListener('click', async () => {
-      const confirmed = tg?.showConfirm
-        ? await new Promise((resolve) => tg.showConfirm('确认删除这条规则？', resolve))
-        : window.confirm('确认删除这条规则？');
-      if (!confirmed) return;
-      await api.deleteRule(button.dataset.id);
-      tg?.HapticFeedback?.notificationOccurred?.('success');
-      await refreshRules();
-      await refreshStatus();
-    });
-  });
-  root.querySelectorAll('[data-action="logs-filter"]').forEach((button) => {
-    button.addEventListener('click', async () => refreshLogs(button.dataset.status));
-  });
-  if (state.route === 'subscriptions') bindSubscriptions(root, navigate);
-  if (state.route === 'studio') bindRuleStudio(root, navigate);
-  if (state.route === 'system') bindSystem(root);
-  if (state.route === 'rules') filterRules();
+function mountPage(route, current, entered) {
+  if (route === 'dashboard') {
+    updateDashboard(root, current);
+    if (entered) {
+      refreshStatus();
+      refreshRecentLogs();
+    }
+  } else if (route === 'rules') {
+    bindRules(root);
+    updateRules(root, current);
+    refreshRules();
+  } else if (route === 'studio') {
+    bindRuleStudio(root, navigate);
+  } else if (route === 'logs') {
+    refreshLogs();
+  } else if (route === 'subscriptions') {
+    bindSubscriptions(root, navigate);
+  } else if (route === 'system') {
+    bindSystem(root);
+    updateSystem(root, current);
+    if (entered) refreshStatus();
+  }
 }
+
+async function togglePause(button) {
+  if (state.pauseBusy || !state.status) return;
+  const restoreFocus = document.activeElement === button;
+  const paused = !state.status.forwarding_paused;
+  setState({ pauseBusy: true, pauseNotice: null });
+  try {
+    const result = await api.pause(paused);
+    applyPauseStatus(result.paused);
+    setState({ pauseNotice: { text: result.paused ? '已暂停转发。' : '已恢复转发。' } });
+    tg?.HapticFeedback?.notificationOccurred?.('success');
+  } catch (error) {
+    setState({ pauseNotice: { text: `操作失败：${error.message}`, error: true } });
+    tg?.HapticFeedback?.notificationOccurred?.('error');
+  } finally {
+    setState({ pauseBusy: false });
+    if (restoreFocus && button.isConnected && document.activeElement === document.body) {
+      button.focus({ preventScroll: true });
+    }
+  }
+}
+
+root.addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (!button || button.disabled) return;
+  const { route, action, status } = button.dataset;
+  if (route) {
+    if (route !== state.route || !button.matches('.nav-item')) navigate(route);
+  } else if (!state.loading) {
+    if (action === 'pause') togglePause(button);
+    if (action === 'logs-filter' || action === 'logs-refresh') refreshLogs(status);
+  }
+});
 
 subscribe(render);
 initTelegramShell();
@@ -126,10 +134,8 @@ tg?.onEvent?.('themeChanged', applyTelegramTheme);
 window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', applyTelegramTheme);
 bootstrapData();
 setInterval(() => {
-  if (state.route === 'subscriptions' && canRefreshSubscriptions(root)) {
-    refreshSubscriptions();
-  }
-  if (state.route === 'dashboard' || state.route === 'system') {
-    refreshStatus().catch((error) => setState({ error }));
-  }
+  if (state.loading) return;
+  if (state.route === 'subscriptions' && canRefreshSubscriptions(root)) refreshSubscriptions();
+  if (state.route === 'dashboard' || state.route === 'system') refreshStatus();
+  if (state.route === 'dashboard') refreshRecentLogs();
 }, 15000);

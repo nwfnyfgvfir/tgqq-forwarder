@@ -292,6 +292,60 @@ async def test_unknown_account_rejected(api_client) -> None:
     assert created.status_code == 422
 
 
+@pytest.mark.parametrize(
+    ("mode", "fields", "message"),
+    [
+        ("keywords", {"keywords": ",，； ; "}, "关键词模式至少需要一个关键词"),
+        ("regex", {"text_include_regex": "   "}, "正则模式需要填写包含正则"),
+    ],
+)
+async def test_explicit_filter_cannot_be_saved_without_its_input(
+    api_client, mode, fields, message
+) -> None:
+    client, _ = api_client
+    payload = rule_payload(match_mode=mode, **fields)
+    created = await client.post("/api/rules", json=payload)
+    preview = await client.post("/api/rules/preview", json={"rule": payload})
+    for response in (created, preview):
+        assert response.status_code == 422
+        assert message in response.json()["detail"][0]["msg"]
+
+    payload["match_mode"] = "all"
+    unfiltered = await client.post("/api/rules", json=payload)
+    assert unfiltered.status_code == 201
+    assert unfiltered.json()["rule"]["match_mode"] == "all"
+
+
+async def test_source_identifiers_round_trip_without_losing_digits(api_client) -> None:
+    client, _ = api_client
+    chat_id = "123456789012345678"
+    sender_id = "0000000123456789"
+    payload = rule_payload(
+        source_platform="qq",
+        source_account_id=None,
+        source_chat_id=chat_id,
+        source_sender_id=sender_id,
+    )
+    created = await client.post("/api/rules", json=payload)
+    assert created.status_code == 201
+    rule = created.json()["rule"]
+    assert (rule["source_chat_id"], rule["source_sender_id"]) == (chat_id, sender_id)
+
+    fetched = await client.get(f"/api/rules/{rule['id']}")
+    assert fetched.status_code == 200
+    rule = fetched.json()
+    assert (rule["source_chat_id"], rule["source_sender_id"]) == (chat_id, sender_id)
+    preview = await client.post(
+        "/api/rules/preview",
+        json={
+            "rule": payload,
+            "message": {"chat_id": chat_id, "sender_id": sender_id, "text": "AI"},
+        },
+    )
+    assert preview.status_code == 200
+    assert preview.json()["matches"] is True
+
+
 async def test_rule_multi_target_api(api_client) -> None:
     client, _service = api_client
     payload = rule_payload(

@@ -29,6 +29,13 @@ RuleMatchMode = Literal["all", "keywords", "regex"]
 WEIXIN_FRIEND_TARGET_TYPE = "friend"
 
 
+def _client_id(value: int | str | None) -> int | str | None:
+    # Keep large identifiers exact when JavaScript reads the JSON response.
+    if isinstance(value, int) and abs(value) > 2**53 - 1:
+        return str(value)
+    return value
+
+
 class MiniAppUserResponse(BaseModel):
     id: int
     first_name: str | None = None
@@ -439,6 +446,12 @@ class RuleBase(BaseModel):
 
     @model_validator(mode="after")
     def normalize_platform_target(self) -> RuleBase:
+        # Older API clients can omit the mode and still use the default behavior.
+        if "match_mode" in self.model_fields_set:
+            if self.match_mode == "keywords" and not self.keywords:
+                raise ValueError("关键词模式至少需要一个关键词")
+            if self.match_mode == "regex" and not self.text_include_regex:
+                raise ValueError("正则模式需要填写包含正则")
         if self.targets is not None:
             self.targets = [item for item in self.targets if item.target_id.strip()]
             if not self.targets:
@@ -581,9 +594,9 @@ class RuleResponse(BaseModel):
             enabled=rule.enabled,
             source_platform=rule.source_platform,
             source_account_id=rule.source_account_id,
-            source_chat_id=rule.source_chat_id,
+            source_chat_id=_client_id(rule.source_chat_id),
             source_chat_type=rule.source_chat_type,
-            source_sender_id=rule.source_sender_id,
+            source_sender_id=_client_id(rule.source_sender_id),
             source_sender_is_bot=rule.source_sender_is_bot,
             match_mode=match_mode,
             keywords=keywords,
@@ -666,9 +679,9 @@ class ForwardLogResponse(BaseModel):
             source_platform=log.source_platform or Platform.TELEGRAM.value,
             tg_account_id=log.tg_account_id,
             tg_account_user_id=log.tg_account_user_id,
-            tg_chat_id=log.tg_chat_id,
-            tg_message_id=log.tg_message_id,
-            tg_sender_id=log.tg_sender_id,
+            tg_chat_id=_client_id(log.tg_chat_id),
+            tg_message_id=_client_id(log.tg_message_id),
+            tg_sender_id=_client_id(log.tg_sender_id),
             tg_chat_title=log.tg_chat_title,
             tg_sender_name=log.tg_sender_name,
             target_platform=log.target_platform or Platform.QQ.value,

@@ -18,7 +18,7 @@ class FlexibleId(TypeDecorator):
     Telegram 用整数 ID，个人微信用 wxid 这类字符串，因此列按 TEXT 存储：
 
     * 写入时统一转成字符串（SQLite 的 INTEGER 亲和性会把纯数字再还原成整数）；
-    * 读取时纯数字还原成 ``int``，保证旧库里的 Telegram 规则行为完全不变。
+    * 读取时将规范的十进制 ID 还原成 ``int``，为其他平台保留前导零等写法。
     """
 
     impl = Text
@@ -35,8 +35,11 @@ class FlexibleId(TypeDecorator):
         if isinstance(value, int):
             return value
         text = str(value)
-        if text.lstrip("-").isdigit() and len(text) <= 18:
-            return int(text)
+        digits = text.removeprefix("-")
+        if len(text) <= 18 and digits.isascii() and digits.isdecimal():
+            number = int(text)
+            if str(number) == text:
+                return number
         return text
 
 

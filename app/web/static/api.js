@@ -30,8 +30,18 @@ export async function request(path, options = {}) {
   const payload = contentType.includes('application/json') ? await response.json() : await response.text();
   if (!response.ok) {
     const detail = payload?.detail ?? payload;
-    const code = typeof detail === 'object' && detail ? detail.code : `http_${response.status}`;
-    const message = typeof detail === 'object' && detail ? detail.message : String(detail || response.statusText);
+    const code = detail?.code || `http_${response.status}`;
+    let message;
+    if (Array.isArray(detail)) {
+      message = detail.map((issue) => {
+        const field = (issue.loc || []).filter((part) => part !== 'body').join('.');
+        const reason = (issue.msg || '字段无效').replace(/^Value error, /, '');
+        return field ? `${field}：${reason}` : reason;
+      }).join('。');
+    } else {
+      message = typeof detail === 'string' ? detail : detail?.message;
+    }
+    message ||= response.statusText || `HTTP ${response.status}`;
     throw new ApiError(message, response.status, code, detail);
   }
   return payload;

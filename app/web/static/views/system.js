@@ -1,8 +1,10 @@
-import { api } from '../api.js?v=20261111-backup';
-import { escapeHtml, pageHeader, statusPill } from '../components.js?v=20261029-rsskw';
-import { refreshStatus, state } from '../state.js?v=20261029-rsskw';
+import { api } from '../api.js?v=20261203-miniapp';
+import { escapeHtml, pageHeader, statusPill, updateNotice } from '../components.js?v=20261203-miniapp';
+import { refreshStatus, state } from '../state.js?v=20261203-miniapp';
 
 let loginPollTimer = null;
+let weixinBusy = false;
+let weixinNotice = null;
 let backupStatus = null;
 let backupPreview = null;
 let backupBusy = false;
@@ -15,12 +17,13 @@ export function renderSystem(state) {
   const user = state.me?.user;
   return `
     ${pageHeader('SYSTEM NODE', '系统与部署', '管理运行状态、完整备份与还原。')}
+    <p id="system-status-error" class="action-notice" role="status"></p>
     ${renderBackupPanel()}
     <section class="two-column">
       <article class="panel">
-        <div class="panel-head"><h2>Mini App</h2>${statusPill(status.mini_app_enabled ? '已启用' : '未启用', status.mini_app_enabled ? 'good' : 'warning')}</div>
+        <div class="panel-head"><h2>Mini App</h2><div id="mini-app-status"></div></div>
         <dl class="kv">
-          <dt>公开 URL</dt><dd>${escapeHtml(status.mini_app_public_url || '未配置')}</dd>
+          <dt>公开 URL</dt><dd id="mini-app-url"></dd>
           <dt>当前管理员</dt><dd>${escapeHtml(user ? `${user.display_name} (${user.id})` : '-')}</dd>
           <dt>鉴权方式</dt><dd>Telegram WebApp initData HMAC + 管理员白名单</dd>
         </dl>
@@ -35,10 +38,10 @@ export function renderSystem(state) {
         </ol>
       </article>
     </section>
-    ${renderWeixinPanel(status.weixin)}
+    <section class="panel" id="weixin-panel">${renderWeixinPanel(status.weixin)}</section>
     <section class="panel">
       <div class="panel-head"><h2>API 读数</h2></div>
-      <pre class="json-dump">${escapeHtml(JSON.stringify(status, null, 2))}</pre>
+      <pre class="json-dump" id="system-status-dump"></pre>
     </section>
   `;
 }
@@ -46,19 +49,31 @@ export function renderSystem(state) {
 function renderWeixinPanel(weixin) {
   if (!weixin) {
     return `
-      <section class="panel">
-        <div class="panel-head"><h2>个人微信</h2>${statusPill('未配置', 'muted')}</div>
-        <p class="muted">设置 <code>WEIXIN_ENABLED=true</code> 并重启后，可以扫码登录个人微信，把消息转发到 QQ，或把 Telegram 消息转发到微信。</p>
-      </section>
+      <div class="panel-head"><h2>个人微信</h2>${statusPill('未配置', 'muted')}</div>
+      <p class="muted">设置 <code>WEIXIN_ENABLED=true</code> 并重启后，可扫码登录个人微信。</p>
     `;
   }
-  const login = weixin.login;
-  const pending = Boolean(login && login.pending);
-  const qrBlock = pending
-    ? `
+  return `
+    <div class="panel-head"><h2>个人微信</h2><div id="weixin-status"></div></div>
+    <dl class="kv" id="weixin-details"></dl>
+    <div id="weixin-qr"></div>
+    <div class="card-actions">
+      <button type="button" data-action="weixin-login">扫码登录</button>
+      <button type="button" class="danger" data-action="weixin-logout">退出登录</button>
+    </div>
+    <p class="action-notice" id="weixin-login-hint" role="status"></p>
+    <p class="muted">微信只能向最近主动给本号发过消息的联系人发送消息。</p>
+  `;
+}
+
+function renderWeixinQr(login) {
+  if (!login?.pending) {
+    return login?.error ? `<p class="action-error">${escapeHtml(login.error)}</p>` : '';
+  }
+  return `
       <div class="weixin-login">
         ${login.image_data_url
-          ? `<img alt="微信登录二维码" src="${login.image_data_url}" />`
+          ? `<img alt="微信登录二维码" src="${escapeHtml(login.image_data_url)}">`
           : `<div class="weixin-login-fallback"><p>二维码图片未能生成</p><code>${escapeHtml(login.scan_url || login.qrcode || '-')}</code></div>`}
         <div>
           <p>${login.status === 'scaned' ? '已扫码，请在手机上确认登录。' : '请用微信「扫一扫」扫描二维码。'}</p>
@@ -66,12 +81,18 @@ function renderWeixinPanel(weixin) {
           ${login.error ? `<p class="muted">${escapeHtml(login.error)}</p>` : ''}
         </div>
       </div>
-    `
-    : '';
-  return `
-    <section class="panel">
-      <div class="panel-head"><h2>个人微信</h2>${statusPill(weixin.logged_in ? '已登录' : '未登录', weixin.logged_in ? 'good' : 'warning')}</div>
-      <dl class="kv">
+  `;
+}
+
+function updateWeixinPanel(root, weixin) {
+  const panel = root.querySelector('#weixin-panel');
+  if (!panel) return;
+  if (Boolean(panel.querySelector('#weixin-status')) !== Boolean(weixin)) {
+    panel.innerHTML = renderWeixinPanel(weixin);
+  }
+  if (!weixin) return;
+  panel.querySelector('#weixin-status').innerHTML = statusPill(weixin.logged_in ? '已登录' : '未登录', weixin.logged_in ? 'good' : 'warning');
+  panel.querySelector('#weixin-details').innerHTML = `
         <dt>账号</dt><dd>${escapeHtml(weixin.account_user_id || weixin.account_id)}</dd>
         <dt>API 地址</dt><dd>${escapeHtml(weixin.base_url)}</dd>
         <dt>已缓存联系人</dt><dd>${escapeHtml(weixin.contacts)}</dd>
@@ -79,15 +100,25 @@ function renderWeixinPanel(weixin) {
         <dt>失败次数</dt><dd>${escapeHtml(weixin.error_total)}</dd>
         <dt>挂起待补发</dt><dd>${escapeHtml(weixin.pending_outbound ?? 0)}</dd>
         <dt>最近错误</dt><dd>${escapeHtml(weixin.last_error || '-')}</dd>
-      </dl>
-      ${qrBlock}
-      <div class="card-actions">
-        <button data-action="weixin-login">${pending ? '刷新二维码' : '扫码登录'}</button>
-        <button class="danger" data-action="weixin-logout" ${weixin.logged_in ? '' : 'disabled'}>退出登录</button>
-      </div>
-      <p class="muted" id="weixin-login-hint">微信协议要求：只能回复最近主动给本号发过消息的联系人（context_token）。</p>
-    </section>
   `;
+  const qr = panel.querySelector('#weixin-qr');
+  const content = renderWeixinQr(weixin.login);
+  if (qr.innerHTML !== content) qr.innerHTML = content;
+  const login = panel.querySelector('[data-action="weixin-login"]');
+  login.textContent = weixin.login?.pending ? '刷新二维码' : '扫码登录';
+  login.disabled = weixinBusy;
+  panel.querySelector('[data-action="weixin-logout"]').disabled = weixinBusy || !weixin.logged_in;
+  updateNotice(panel.querySelector('#weixin-login-hint'), weixinNotice);
+}
+
+export function updateSystem(root, current) {
+  const status = current.status || {};
+  root.querySelector('#mini-app-status').innerHTML = statusPill(status.mini_app_enabled ? '已启用' : '未启用', status.mini_app_enabled ? 'good' : 'warning');
+  root.querySelector('#mini-app-url').textContent = status.mini_app_public_url || '未配置';
+  root.querySelector('#system-status-dump').textContent = JSON.stringify(status, null, 2);
+  const error = current.statusError;
+  updateNotice(root.querySelector('#system-status-error'), error && { text: `状态读取失败：${error.message}`, error: true });
+  updateWeixinPanel(root, status.weixin);
 }
 
 export function bindSystem(root) {
@@ -103,28 +134,35 @@ export function bindSystem(root) {
       updateBackupPanel(root);
     }).finally(() => { backupStatusLoading = false; });
   }
-  const hint = () => root.querySelector('#weixin-login-hint');
-  root.querySelector('[data-action="weixin-login"]')?.addEventListener('click', async () => {
-    const box = hint();
-    if (box) box.textContent = '正在申请二维码…';
-    try {
+  root.querySelector('#weixin-panel').addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (button && !button.disabled) runWeixinAction(root, button.dataset.action);
+  });
+}
+
+async function runWeixinAction(root, action) {
+  if (weixinBusy) return;
+  const login = action === 'weixin-login';
+  weixinBusy = true;
+  weixinNotice = { text: login ? '正在申请二维码…' : '正在退出登录…' };
+  updateWeixinPanel(root, state.status?.weixin);
+  try {
+    if (login) {
       await api.weixinLogin(true);
-      await refreshStatus();
       startLoginPoll();
-    } catch (error) {
-      if (box) box.textContent = `申请二维码失败：${error.message}`;
-    }
-  });
-  root.querySelector('[data-action="weixin-logout"]')?.addEventListener('click', async () => {
-    const box = hint();
-    if (box) box.textContent = '正在退出登录…';
-    try {
+    } else {
       await api.weixinLogout();
-      await refreshStatus();
-    } catch (error) {
-      if (box) box.textContent = `退出失败：${error.message}`;
+      clearInterval(loginPollTimer);
+      loginPollTimer = null;
     }
-  });
+    weixinNotice = login ? null : { text: '已退出微信登录。' };
+    await refreshStatus();
+  } catch (error) {
+    weixinNotice = { text: `${login ? '申请二维码' : '退出登录'}失败：${error.message}`, error: true };
+  } finally {
+    weixinBusy = false;
+    updateWeixinPanel(root, state.status?.weixin);
+  }
 }
 
 function sizeLabel(bytes) {
@@ -254,21 +292,17 @@ function bindBackups(root) {
 function startLoginPoll() {
   if (loginPollTimer) clearInterval(loginPollTimer);
   const deadline = Date.now() + 180_000;
-  loginPollTimer = setInterval(async () => {
-    if (Date.now() > deadline) {
-      clearInterval(loginPollTimer);
-      loginPollTimer = null;
-      return;
-    }
-    try {
-      await refreshStatus();
-    } catch {
-      // 轮询失败时静默重试，页面本身会展示后端错误。
-    }
-    const weixin = state.status?.weixin;
-    if (weixin?.logged_in) {
-      clearInterval(loginPollTimer);
+  let checking = false;
+  const timer = setInterval(async () => {
+    if (checking) return;
+    checking = true;
+    const status = Date.now() < deadline ? await refreshStatus() : null;
+    checking = false;
+    if (loginPollTimer !== timer) return;
+    if (Date.now() >= deadline || (status?.weixin && !status.weixin.login?.pending)) {
+      clearInterval(timer);
       loginPollTimer = null;
     }
   }, 3000);
+  loginPollTimer = timer;
 }

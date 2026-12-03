@@ -1,85 +1,101 @@
-import { emptyState, escapeHtml, formatDate, logRow, pageHeader, statTile, statusPill } from '../components.js?v=20261029-rsskw';
+import { emptyState, escapeHtml, logRow, pageHeader, statTile, statusPill, updateNotice } from '../components.js?v=20261203-miniapp';
 
-export function renderDashboard(state) {
-  const status = state.status;
-  if (!status) {
-    return `${pageHeader('CONTROL DECK', '转发控制舱', '正在建立与 Mini App 后端的安全通道。')}<div class="loading-card">载入中…</div>`;
-  }
-  const accounts = status.telegram_accounts || [];
-  const connectedAccounts = accounts.filter((item) => item.connected).length;
-  const telegramState = status.telegram_connected ? 'good' : 'bad';
-  const pausedState = status.forwarding_paused ? 'warning' : 'good';
-  const recentErrors = (state.logs || []).filter((item) => item.status === 'failed').length;
-  const latestLogs = (state.logs || []).slice(0, 5);
-  const accountSummary = accounts.length
-    ? `${connectedAccounts}/${accounts.length} 在线`
-    : (status.telegram_connected ? '在线' : '断开');
-  const weixin = status.weixin;
-  const weixinTile = weixin && weixin.enabled
-    ? statTile(
-        '个人微信',
-        weixin.logged_in ? (weixin.connected ? '已登录' : '登录中') : '未登录',
-        `${weixin.contacts || 0} 位联系人可发送`,
-        weixin.logged_in ? 'good' : 'warning'
-      )
-    : '';
+export function renderDashboard() {
   return `
-    ${pageHeader(
-      'CONTROL DECK',
-      '转发控制舱',
-      '在 Telegram 内直接管理 Telegram / 微信 → QQ / 微信的规则、目标、日志与运行状态。',
-      `<button class="primary" data-route="studio">新建规则</button>`
-    )}
-    <section class="signal-grid">
-      ${statTile('Telegram', accountSummary, '多用户账号监听', telegramState)}
-      ${statTile('QQ WebSocket', status.qq_status, '官方机器人通道', status.qq_status === 'running' ? 'good' : 'warning')}
-      ${weixinTile}
-      ${statTile('转发开关', status.forwarding_paused ? '已暂停' : '运行中', '全局队列控制', pausedState)}
-      ${statTile('队列深度', status.queue_size, '待处理消息', status.queue_size > 0 ? 'warning' : 'neutral')}
-    </section>
-    <section class="two-column">
-      <article class="panel command-panel">
-        <div class="panel-head">
-          <div>
-            <p class="kicker">RULE MATRIX</p>
-            <h2>规则矩阵</h2>
-          </div>
-          ${statusPill(`${status.enabled_rules}/${status.total_rules} 启用`, 'good')}
-        </div>
-        <div class="big-number">${escapeHtml(status.total_rules)}</div>
-        <p>累计日志 ${escapeHtml(status.total_logs)} 条，最近错误 ${escapeHtml(recentErrors)} 条。</p>
-        <div class="quick-actions">
-          <button class="primary" data-route="studio">打开规则工坊</button>
-          <button data-route="rules">查看规则库</button>
-          <button class="${status.forwarding_paused ? 'primary' : 'warning'}" data-action="pause" data-paused="${status.forwarding_paused ? 'false' : 'true'}">${status.forwarding_paused ? '恢复转发' : '暂停转发'}</button>
-        </div>
-      </article>
-      <article class="panel">
-        <div class="panel-head">
-          <div>
-            <p class="kicker">RECENT SIGNALS</p>
-            <h2>最近转发</h2>
-          </div>
-          <button data-route="logs">全部日志</button>
-        </div>
-        <div class="log-list compact">
-          ${latestLogs.length ? latestLogs.map(logRow).join('') : emptyState('暂无日志', '收到匹配消息后，这里会显示最新转发结果。')}
-        </div>
-      </article>
-    </section>
-    <section class="panel timeline-panel">
-      <div class="panel-head">
+    <div class="dashboard-view">
+      ${pageHeader('', '转发总览', '', '<button type="button" class="primary" data-route="studio">新建规则</button>')}
+      <section class="panel forwarding-panel" aria-labelledby="forwarding-title">
         <div>
-          <p class="kicker">BOOT STATUS</p>
-          <h2>运行读数</h2>
+          <h2 id="forwarding-title">转发开关</h2>
+          <div id="forwarding-state"></div>
         </div>
-        <span>${escapeHtml(formatDate(new Date().toISOString()))}</span>
-      </div>
-      <div class="status-lanes">
-        <div>${statusPill(status.telegram_connected ? 'Telegram 已连接' : 'Telegram 未连接', telegramState)}<span>${accounts.length ? accounts.map((item) => `${item.id}:${item.connected ? '在线' : '离线'}`).join(' · ') : '会话选择器依赖该连接。'}</span></div>
-        <div>${statusPill(status.qq_status, status.qq_status === 'running' ? 'good' : 'warning')}<span>QQ 目标来自 WebSocket 缓存。</span></div>
-        <div>${statusPill(status.forwarding_paused ? '全局暂停' : '自动转发中', pausedState)}<span>暂停后队列消费会跳过转发。跨账号去重：${status.telegram_dedupe_cross_account ? '开' : '关'}</span></div>
-      </div>
-    </section>
+        <button type="button" class="warning" data-action="pause" disabled>暂停转发</button>
+        <p id="pause-notice" class="action-notice" role="status"></p>
+      </section>
+      <p id="dashboard-status-error" class="action-notice" role="status"></p>
+      <section id="dashboard-signals" class="signal-grid" aria-label="通道与队列"></section>
+      <section class="two-column dashboard-overview">
+        <article class="panel command-panel">
+          <div class="panel-head"><h2>转发规则</h2><button type="button" data-route="rules">查看规则</button></div>
+          <div id="dashboard-rule-count"></div>
+          <p id="dashboard-log-count" class="muted"></p>
+        </article>
+        <article class="panel">
+          <div class="panel-head"><h2>最近转发</h2><button type="button" data-route="logs">查看日志</button></div>
+          <p id="dashboard-logs-error" class="action-notice" role="status"></p>
+          <div id="dashboard-recent-logs" class="log-list compact"></div>
+        </article>
+      </section>
+      <details class="panel dashboard-details">
+        <summary>连接详情</summary>
+        <div id="dashboard-connections" class="status-lanes"></div>
+      </details>
+    </div>
   `;
+}
+
+function connectionTiles(status) {
+  const accounts = status.telegram_accounts || [];
+  const connected = accounts.filter((item) => item.connected).length;
+  const telegramLabel = accounts.length
+    ? `${connected}/${accounts.length} 在线`
+    : status.telegram_connected ? '在线' : '离线';
+  const qqLabel = {
+    running: '运行中',
+    'not-started': '未启动',
+    stopped: '已停止',
+  }[status.qq_status] || '连接异常';
+  const weixin = status.weixin;
+  const weixinLabel = !weixin?.logged_in ? '未登录' : weixin.connected ? '已连接' : '连接中';
+  return `
+    ${statTile('Telegram', telegramLabel, '监听账号', status.telegram_connected ? 'good' : 'warning')}
+    ${statTile('QQ 机器人', status.qq_enabled ? qqLabel : '未启用', 'WebSocket', status.qq_status === 'running' ? 'good' : 'neutral')}
+    ${weixin?.enabled ? statTile('个人微信', weixinLabel, `${weixin.contacts ?? 0} 位联系人`, weixin.connected ? 'good' : 'warning') : ''}
+    ${statTile('待处理消息', status.queue_size, `队列上限 ${status.queue_max_size}`, status.queue_size > 0 ? 'warning' : 'neutral')}
+  `;
+}
+
+export function updateDashboard(root, current, patch) {
+  const status = current.status;
+  if (!patch || 'status' in patch || 'pauseBusy' in patch || 'statusError' in patch) {
+    const paused = status?.forwarding_paused;
+    const label = !status ? '状态未知' : paused ? '已暂停' : '运行中';
+    root.querySelector('#forwarding-state').innerHTML = statusPill(label, !status ? 'muted' : paused ? 'warning' : 'good');
+    const button = root.querySelector('[data-action="pause"]');
+    button.disabled = !status || current.pauseBusy;
+    button.className = paused ? 'primary' : 'warning';
+    button.textContent = current.pauseBusy ? '正在提交…' : paused ? '恢复转发' : '暂停转发';
+    const error = current.statusError;
+    updateNotice(root.querySelector('#dashboard-status-error'), error && { text: `状态读取失败：${error.message}`, error: true });
+  }
+  if (!patch || 'pauseNotice' in patch) {
+    updateNotice(root.querySelector('#pause-notice'), current.pauseNotice);
+  }
+  if (!patch || 'status' in patch) {
+    root.querySelector('#dashboard-signals').innerHTML = status ? connectionTiles(status) : '';
+    root.querySelector('#dashboard-rule-count').innerHTML = status
+      ? `<strong class="rule-count">${escapeHtml(status.enabled_rules)}</strong> / ${escapeHtml(status.total_rules)} 条规则已启用`
+      : '规则状态暂不可用';
+    const accounts = status?.telegram_accounts || [];
+    root.querySelector('#dashboard-connections').innerHTML = status ? `
+      <div>监听账号：${accounts.length ? accounts.map((item) => `${escapeHtml(item.id)} ${item.connected ? '在线' : '离线'}`).join(' · ') : '暂无'}</div>
+      <div>QQ WebSocket：${escapeHtml(status.qq_status)}</div>
+      <div>跨账号去重：${status.telegram_dedupe_cross_account ? '已开启' : '已关闭'}</div>
+    ` : '连接状态暂不可用';
+  }
+  if (!patch || 'status' in patch || 'recentLogs' in patch) {
+    const logs = current.recentLogs;
+    const failed = logs?.filter((item) => item.status === 'failed').length;
+    root.querySelector('#dashboard-log-count').textContent = status
+      ? `累计 ${status.total_logs} 条日志${logs?.length ? ` · 最近 ${logs.length} 条中 ${failed} 条失败` : ''}`
+      : '';
+  }
+  if (!patch || 'recentLogs' in patch || 'recentLogsError' in patch) {
+    const logs = current.recentLogs;
+    const error = current.recentLogsError;
+    updateNotice(root.querySelector('#dashboard-logs-error'), error && { text: `日志读取失败：${error.message}`, error: true });
+    root.querySelector('#dashboard-recent-logs').innerHTML = logs?.length
+      ? logs.slice(0, 5).map(logRow).join('')
+      : error ? '' : logs ? emptyState('暂无日志', '这里会显示各个目标的转发结果。') : '<p class="muted">正在读取日志…</p>';
+  }
 }
