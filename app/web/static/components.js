@@ -70,24 +70,35 @@ export function emptyState(title, body, actionHtml = '') {
   `;
 }
 
+const navIcons = {
+  dashboard: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  studio: 'M12 4v16 M4 12h16',
+  rules: 'M4 5h10m0 0-3-3m3 3-3 3 M20 19H10m0 0 3-3m-3 3 3 3 M4 5v10a4 4 0 0 0 4 4 M20 19V9a4 4 0 0 0-4-4',
+  subscriptions: 'M4 4a16 16 0 0 1 16 16 M4 10a10 10 0 0 1 10 10 M5.5 17a1.5 1.5 0 1 1 0 3 1.5 1.5 0 1 1 0-3',
+  logs: 'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4',
+  system: 'M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zm6 10h4v4h-4z',
+};
+
 export function navItem(id, label, icon, active) {
-  return `<button type="button" class="nav-item ${active ? 'active' : ''}" data-route="${id}"${active ? ' aria-current="page"' : ''}><span aria-hidden="true">${icon}</span>${escapeHtml(label)}</button>`;
+  return `<button type="button" class="nav-item ${active ? 'active' : ''}" data-route="${id}"${active ? ' aria-current="page"' : ''}>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icon}"/></svg>${escapeHtml(label)}
+  </button>`;
 }
 
 export function renderShell(inner, state) {
   const nav = [
-    ['dashboard', '总览', '◉'],
-    ['studio', '规则工坊', '✦'],
-    ['rules', '规则库', '▤'],
-    ['subscriptions', '订阅', '≋'],
-    ['logs', '日志', '⌁'],
-    ['system', '系统', '⌬'],
+    ['dashboard', '总览'],
+    ['rules', '规则'],
+    ['studio', '新建规则'],
+    ['subscriptions', '订阅'],
+    ['logs', '日志'],
+    ['system', '系统'],
   ]
-    .map(([id, label, icon]) => navItem(id, label, icon, state.route === id))
+    .map(([id, label]) => navItem(id, label, navIcons[id], state.route === id))
     .join('');
   const name = state.me?.user?.display_name || '管理员';
   return `
-    <div class="app-frame">
+    <div class="app-frame" data-page="${escapeHtml(state.route)}">
       <aside class="side-rail">
         <div class="brand">
           <b>TGQQ</b>
@@ -132,33 +143,37 @@ export function ruleTargetsOf(rule) {
 }
 
 export function ruleCard(rule) {
-  const keywords = rule.keywords?.length ? rule.keywords.map((item) => `<span>${escapeHtml(item)}</span>`).join('') : '<em>全量/正则</em>';
-  const state = rule.enabled ? statusPill('启用', 'good') : statusPill('禁用', 'muted');
   const targets = ruleTargetsOf(rule);
-  const shown = targets.slice(0, 3).map((item) => `<code class="${item.enabled === false ? 'muted' : ''}">${platformLabel(item.platform)} ${escapeHtml(item.target_type)}:${escapeHtml(short(item.target_id, 18))}</code>`).join('');
-  const more = targets.length > 3 ? `<code>+${targets.length - 3}</code>` : '';
+  const first = targets[0];
+  const route = `${platformLabel(rule.source_platform)} ${rule.source_chat_id ?? '*'} → ${platformLabel(first.platform)} ${short(first.target_id)}`;
+  const match = rule.match_mode === 'all' ? '全部消息' : rule.match_mode === 'regex'
+    ? `正则 · ${rule.text_include_regex || '—'}` : `关键词 · ${(rule.keywords || []).join('、') || '—'}`;
+  const name = escapeHtml(rule.name);
+  const id = escapeHtml(rule.id);
   return `
-    <article class="rule-card" data-rule-id="${rule.id}">
-      <div class="rule-card-top">
-        <div>
-          <small>#${rule.id} · P${rule.priority} · ${targets.length} 个目标</small>
-          <h3>${escapeHtml(rule.name)}</h3>
+    <article class="rule-card entry" data-rule-id="${id}">
+      <button type="button" class="entry-main" data-action="edit" data-id="${id}" aria-label="编辑规则：${name}">
+        <span class="entry-title"><strong>${name}</strong>${statusPill(rule.enabled ? '启用' : '停用', rule.enabled ? 'good' : 'muted')}</span>
+        <span class="entry-route"><span>${escapeHtml(route)}</span>${targets.length > 1 ? `<b>+${targets.length - 1}</b>` : ''}</span>
+        <span class="entry-note">${escapeHtml(match)}</span>
+      </button>
+      <details class="entry-more">
+        <summary aria-label="${name} 的详情与操作" data-id="${id}">⋯</summary>
+        <div class="entry-info">
+          <small>#${id} · P${escapeHtml(rule.priority)} · ${targets.length} 个目标</small>
+          <div class="rule-route">
+            <code>${platformLabel(rule.source_platform)} · ${escapeHtml(rule.source_account_id ?? '*')} · ${escapeHtml(rule.source_chat_id ?? '*')}</code>
+            <span>→</span>
+            ${targets.map((item) => `<code>${platformLabel(item.platform)} ${escapeHtml(item.target_type)}:${escapeHtml(item.target_id)}${item.enabled === false ? '（停用）' : ''}</code>`).join('')}
+          </div>
+          <div class="muted">${escapeHtml(match)}</div>
+          <div class="card-actions">
+            <button type="button" data-action="duplicate" data-id="${id}">复制</button>
+            <button type="button" data-action="toggle" data-id="${id}" data-enabled="${!rule.enabled}">${rule.enabled ? '停用' : '启用'}</button>
+            <button type="button" class="danger" data-action="delete" data-id="${id}">删除</button>
+          </div>
         </div>
-        ${state}
-      </div>
-      <div class="rule-route">
-        <code>${platformLabel(rule.source_platform)} · ${escapeHtml(rule.source_account_id ?? '*')}</code>
-        <code>${escapeHtml(rule.source_chat_id ?? '*')}</code>
-        <span>→</span>
-        ${shown}${more}
-      </div>
-      <div class="chips">${keywords}</div>
-      <div class="card-actions">
-        <button data-action="edit" data-id="${rule.id}">编辑</button>
-        <button data-action="duplicate" data-id="${rule.id}">复制</button>
-        <button data-action="toggle" data-id="${rule.id}" data-enabled="${rule.enabled ? 'false' : 'true'}">${rule.enabled ? '禁用' : '启用'}</button>
-        <button class="danger" data-action="delete" data-id="${rule.id}">删除</button>
-      </div>
+      </details>
       <p class="action-notice" data-rule-notice role="status"></p>
     </article>
   `;

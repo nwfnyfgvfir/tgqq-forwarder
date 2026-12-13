@@ -1,4 +1,4 @@
-import { api } from './api.js?v=20261203-miniapp';
+import { api } from './api.js?v=20261213-v090';
 
 export const state = {
   route: 'dashboard',

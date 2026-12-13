@@ -1,6 +1,7 @@
-import { api } from '../api.js?v=20261203-miniapp';
-import { escapeHtml, pageHeader, statusPill, updateNotice } from '../components.js?v=20261203-miniapp';
-import { refreshStatus, state } from '../state.js?v=20261203-miniapp';
+import { renderThemeSettings } from '../themes.js?v=20261213-v090';
+import { api } from '../api.js?v=20261213-v090';
+import { escapeHtml, pageHeader, statusPill, updateNotice } from '../components.js?v=20261213-v090';
+import { refreshStatus, state } from '../state.js?v=20261213-v090';
 
 let loginPollTimer = null;
 let weixinBusy = false;
@@ -18,6 +19,7 @@ export function renderSystem(state) {
   return `
     ${pageHeader('SYSTEM NODE', '系统与部署', '管理运行状态、完整备份与还原。')}
     <p id="system-status-error" class="action-notice" role="status"></p>
+    ${renderThemeSettings()}
     ${renderBackupPanel()}
     <section class="two-column">
       <article class="panel">
@@ -39,10 +41,10 @@ export function renderSystem(state) {
       </article>
     </section>
     <section class="panel" id="weixin-panel">${renderWeixinPanel(status.weixin)}</section>
-    <section class="panel">
-      <div class="panel-head"><h2>API 读数</h2></div>
+    <details class="panel">
+      <summary>API 读数</summary>
       <pre class="json-dump" id="system-status-dump"></pre>
-    </section>
+    </details>
   `;
 }
 

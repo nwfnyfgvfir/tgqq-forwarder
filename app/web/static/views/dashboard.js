@@ -1,30 +1,40 @@
-import { emptyState, escapeHtml, logRow, pageHeader, statTile, statusPill, updateNotice } from '../components.js?v=20261203-miniapp';
+import { emptyState, escapeHtml, statTile, statusPill, updateNotice } from '../components.js?v=20261213-v090';
+import { updateDeliveryList } from './logs.js?v=20261213-v090';
 
 export function renderDashboard() {
   return `
     <div class="dashboard-view">
-      ${pageHeader('', '转发总览', '', '<button type="button" class="primary" data-route="studio">新建规则</button>')}
-      <section class="panel forwarding-panel" aria-labelledby="forwarding-title">
-        <div>
-          <h2 id="forwarding-title">转发开关</h2>
-          <div id="forwarding-state"></div>
+      <header class="page-header">
+        <div class="dashboard-title">
+          <h1>转发总览</h1>
+          <span id="forwarding-state"></span>
         </div>
-        <button type="button" class="warning" data-action="pause" disabled>暂停转发</button>
-        <p id="pause-notice" class="action-notice" role="status"></p>
-      </section>
+        <button type="button" class="mobile-system-entry" data-route="system">系统</button>
+        <div class="header-actions">
+          <button type="button" class="warning" data-action="pause" disabled>暂停转发</button>
+          <button type="button" class="primary" data-route="studio">新建规则</button>
+        </div>
+      </header>
+      <p id="pause-notice" class="action-notice" role="status"></p>
       <p id="dashboard-status-error" class="action-notice" role="status"></p>
-      <section id="dashboard-signals" class="signal-grid" aria-label="通道与队列"></section>
-      <section class="two-column dashboard-overview">
-        <article class="panel command-panel">
-          <div class="panel-head"><h2>转发规则</h2><button type="button" data-route="rules">查看规则</button></div>
-          <div id="dashboard-rule-count"></div>
-          <p id="dashboard-log-count" class="muted"></p>
-        </article>
-        <article class="panel">
-          <div class="panel-head"><h2>最近转发</h2><button type="button" data-route="logs">查看日志</button></div>
-          <p id="dashboard-logs-error" class="action-notice" role="status"></p>
-          <div id="dashboard-recent-logs" class="log-list compact"></div>
-        </article>
+      <section class="panel dashboard-strip" aria-label="通道、队列与规则">
+        <div id="dashboard-signals"></div>
+        <button type="button" class="dashboard-rules" data-route="rules">
+          <span>已启用规则</span>
+          <strong id="dashboard-rule-count"></strong>
+          <span>查看规则 <span aria-hidden="true">→</span></span>
+        </button>
+      </section>
+      <section class="panel delivery-panel" aria-labelledby="dashboard-recent-title">
+        <div class="delivery-tools">
+          <div>
+            <h2 id="dashboard-recent-title">最近转发</h2>
+            <p id="dashboard-log-count" class="muted"></p>
+          </div>
+          <button type="button" data-route="logs">查看日志</button>
+        </div>
+        <p id="dashboard-logs-error" class="action-notice" role="status"></p>
+        <div id="dashboard-recent-logs" class="delivery-list"></div>
       </section>
       <details class="panel dashboard-details">
         <summary>连接详情</summary>
@@ -73,9 +83,9 @@ export function updateDashboard(root, current, patch) {
   }
   if (!patch || 'status' in patch) {
     root.querySelector('#dashboard-signals').innerHTML = status ? connectionTiles(status) : '';
-    root.querySelector('#dashboard-rule-count').innerHTML = status
-      ? `<strong class="rule-count">${escapeHtml(status.enabled_rules)}</strong> / ${escapeHtml(status.total_rules)} 条规则已启用`
-      : '规则状态暂不可用';
+    root.querySelector('#dashboard-rule-count').textContent = status
+      ? `${status.enabled_rules} / ${status.total_rules}`
+      : '暂不可用';
     const accounts = status?.telegram_accounts || [];
     root.querySelector('#dashboard-connections').innerHTML = status ? `
       <div>监听账号：${accounts.length ? accounts.map((item) => `${escapeHtml(item.id)} ${item.connected ? '在线' : '离线'}`).join(' · ') : '暂无'}</div>
@@ -86,16 +96,20 @@ export function updateDashboard(root, current, patch) {
   if (!patch || 'status' in patch || 'recentLogs' in patch) {
     const logs = current.recentLogs;
     const failed = logs?.filter((item) => item.status === 'failed').length;
-    root.querySelector('#dashboard-log-count').textContent = status
-      ? `累计 ${status.total_logs} 条日志${logs?.length ? ` · 最近 ${logs.length} 条中 ${failed} 条失败` : ''}`
-      : '';
+    const shown = Math.min(logs?.length ?? 0, 5);
+    root.querySelector('#dashboard-recent-title').textContent = shown ? `最近转发 · ${shown} 条` : '最近转发';
+    root.querySelector('#dashboard-log-count').textContent = [
+      logs?.length ? `最近 ${logs.length} 条中 ${failed} 条失败` : '',
+      status ? `累计 ${status.total_logs} 条日志` : '',
+    ].filter(Boolean).join(' · ');
   }
   if (!patch || 'recentLogs' in patch || 'recentLogsError' in patch) {
     const logs = current.recentLogs;
     const error = current.recentLogsError;
     updateNotice(root.querySelector('#dashboard-logs-error'), error && { text: `日志读取失败：${error.message}`, error: true });
-    root.querySelector('#dashboard-recent-logs').innerHTML = logs?.length
-      ? logs.slice(0, 5).map(logRow).join('')
-      : error ? '' : logs ? emptyState('暂无日志', '这里会显示各个目标的转发结果。') : '<p class="muted">正在读取日志…</p>';
+    const fallback = error || logs?.length ? '' : logs
+      ? emptyState('暂无日志', '这里会显示各个目标的转发结果。')
+      : '<p class="muted">正在读取日志…</p>';
+    updateDeliveryList(root.querySelector('#dashboard-recent-logs'), logs?.slice(0, 5), fallback);
   }
 }

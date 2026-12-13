@@ -1,6 +1,6 @@
-import { api } from '../api.js?v=20261203-miniapp';
-import { emptyState, escapeHtml, formatDate, pageHeader, statusPill } from '../components.js?v=20261203-miniapp';
-import { refreshSubscriptions, state } from '../state.js?v=20261203-miniapp';
+import { api } from '../api.js?v=20261213-v090';
+import { emptyState, escapeHtml, formatDate, pageHeader, statusPill } from '../components.js?v=20261213-v090';
+import { refreshSubscriptions, state } from '../state.js?v=20261213-v090';
 
 const DEFAULT_TEMPLATE = '━━━━━━━━━━━━━━\n📡 {subscription_name}\n🕒 {published_at}\n\n# {title}\n\n{summary}\n\n┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n🌐 译文\n{translation}\n\n🔗 {link}';
 const ui = {
@@ -82,23 +82,37 @@ function card(subscription) {
   const busy = ui.busy.has(id);
   const notice = ui.notices.get(id);
   const checked = subscription.initialized ? '基线已建立' : '等待首次建立基线';
-  return `<article class="rule-card rss-card" data-rss-id="${escapeHtml(id)}" aria-busy="${busy}">
-    <div class="rule-card-top"><div><small>#${escapeHtml(id)} · ${checked}</small><h3>${escapeHtml(subscription.name)}</h3>${subscription.feed_title ? `<p class="muted">${escapeHtml(subscription.feed_title)}</p>` : ''}</div>${statusPill(subscription.enabled ? '启用' : '停用', subscription.enabled ? 'good' : 'muted')}</div>
-    <div class="rss-feed-url">${safeLink(subscription.feed_url)}</div>
-    <dl class="rss-meta">
-      <div><dt>TG 目标</dt><dd><code>${escapeHtml(subscription.tg_chat_id)}</code></dd></div>
-      <div><dt>检查间隔</dt><dd>${escapeHtml(subscription.interval_seconds)} 秒</dd></div>
-      <div><dt>上次检查</dt><dd>${escapeHtml(formatDate(subscription.last_checked_at))}</dd></div>
-      <div><dt>最近成功</dt><dd>${escapeHtml(formatDate(subscription.last_success_at))}</dd></div>
-      <div><dt>下次检查</dt><dd>${escapeHtml(formatDate(subscription.next_check_at))}</dd></div>
-      <div><dt>连续失败</dt><dd>${escapeHtml(subscription.failure_count ?? 0)}</dd></div>
-    </dl>
-    <div class="rss-counts"><span>已发送 <b>${escapeHtml(subscription.sent_count ?? 0)}</b></span><span>待发送 <b>${escapeHtml(subscription.pending_count ?? 0)}</b></span><span class="${subscription.failed_count ? 'rss-error-text' : ''}">失败 <b>${escapeHtml(subscription.failed_count ?? 0)}</b></span></div>
-    ${keywordChips(subscription)}
-    ${subscription.last_error ? `<p class="rss-error-text rss-last-error">最近错误：${escapeHtml(subscription.last_error)}</p>` : ''}
-    <div class="card-actions">
-      ${[['edit', '编辑'], ['toggle', subscription.enabled ? '停用' : '启用'], ['check', '立即检查'], ['test', `试发到 ${subscription.tg_chat_id}`], ...(subscription.failed_count > 0 ? [['retry', '重试失败']] : []), ['reevaluate', '按关键词重判'], ['history', '条目历史'], ['rule', '配置QQ转发规则'], ['delete', '删除']].map(([action, label]) => `<button type="button" ${busy ? 'disabled' : ''} class="${action === 'delete' ? 'danger' : ''}" data-rss-action="${action}" data-id="${escapeHtml(id)}">${escapeHtml(label)}</button>`).join('')}
+  const name = escapeHtml(subscription.name);
+  return `<article class="rule-card rss-card entry" data-rss-id="${escapeHtml(id)}" aria-busy="${busy}">
+    <button type="button" class="rule-card-top entry-main" data-rss-action="edit" data-id="${escapeHtml(id)}" ${busy ? 'disabled' : ''} aria-label="编辑订阅：${name}">
+      <span class="entry-title"><strong>${name}</strong>${statusPill(subscription.enabled ? '启用' : '停用', subscription.enabled ? 'good' : 'muted')}</span>
+      <span class="entry-route"><span>TG · ${escapeHtml(subscription.tg_chat_id)}</span></span>
+      <span class="entry-note">上次检查 ${escapeHtml(formatDate(subscription.last_checked_at))} · ${checked}</span>
+    </button>
+    <div class="rss-summary-line">
+      <div class="rss-counts"><span>已发送 <b>${escapeHtml(subscription.sent_count ?? 0)}</b></span><span>待发送 <b>${escapeHtml(subscription.pending_count ?? 0)}</b></span><span class="${subscription.failed_count ? 'rss-error-text' : ''}">失败 <b>${escapeHtml(subscription.failed_count ?? 0)}</b></span></div>
+      ${subscription.failed_count > 0 ? `<button type="button" ${busy ? 'disabled' : ''} data-id="${escapeHtml(id)}" data-rss-action="retry">重试失败</button>` : ''}
     </div>
+    ${subscription.last_error ? `<p class="rss-error-text rss-last-error">最近错误：${escapeHtml(subscription.last_error)}</p>` : ''}
+    <details class="entry-more">
+      <summary aria-label="${name} 的详情与操作">⋯</summary>
+      <div class="entry-info">
+        <div class="card-actions">
+          ${[['toggle', subscription.enabled ? '停用' : '启用'], ['check', '立即检查'], ['test', `试发到 ${subscription.tg_chat_id}`], ['reevaluate', '按关键词重判'], ['history', '条目历史'], ['rule', '配置QQ转发规则'], ['delete', '删除']].map(([action, label]) => `<button type="button" ${busy ? 'disabled' : ''} class="${action === 'delete' ? 'danger' : ''}" data-rss-action="${action}" data-id="${escapeHtml(id)}">${escapeHtml(label)}</button>`).join('')}
+        </div>
+        <small>#${escapeHtml(id)} · ${name}${subscription.feed_title ? ` · ${escapeHtml(subscription.feed_title)}` : ''}</small>
+        <div class="rss-feed-url">${safeLink(subscription.feed_url)}</div>
+        <dl class="rss-meta">
+          <div><dt>TG 目标</dt><dd><code>${escapeHtml(subscription.tg_chat_id)}</code></dd></div>
+          <div><dt>检查间隔</dt><dd>${escapeHtml(subscription.interval_seconds)} 秒</dd></div>
+          <div><dt>上次检查</dt><dd>${escapeHtml(formatDate(subscription.last_checked_at))}</dd></div>
+          <div><dt>最近成功</dt><dd>${escapeHtml(formatDate(subscription.last_success_at))}</dd></div>
+          <div><dt>下次检查</dt><dd>${escapeHtml(formatDate(subscription.next_check_at))}</dd></div>
+          <div><dt>连续失败</dt><dd>${escapeHtml(subscription.failure_count ?? 0)}</dd></div>
+        </dl>
+        ${keywordChips(subscription)}
+      </div>
+    </details>
     <p class="rss-card-notice ${notice?.error ? 'rss-error-text' : 'muted'}" role="status" data-rss-notice>${escapeHtml(busy ? ui.busy.get(id) : notice?.text || '')}</p>
   </article>`;
 }
@@ -190,10 +204,10 @@ function editor(current) {
           <p class="muted">默认变量：<code>{subscription_name}</code>、<code>{title}</code>、<code>{published_at}</code>、<code>{summary}</code>、<code>{translation}</code>、<code>{keywords}</code>、<code>{link}</code>。<code>{keywords}</code> 是本条命中的包含关键词（顿号分隔）；模板里不写它时，也会自动补一行 <code>🔑 关键词：…</code> 到链接上方。<code>{published_at}</code> 渲染为本地时间（如 2026-10-13 08:30）。某一行引用的占位符全为空时整行省略，空行分隔的整段全为空时整段省略——所以可以放心给可选字段加 <code>🕒</code> 这类前缀，源里没时间、没译文时不会留下孤立图标。<code># {title}</code> 里的 <code>#</code> 在转发到 QQ 时会渲染成一号标题（<code>##</code> 为二号），在 Telegram 里按原样显示。<code>{translation}</code> 为译文，只包含模板里写到的原文字段（没写 <code>{title}</code> 就不翻译标题），会排在原文下方。QQ 转发规则使用 <code>{text}</code> 保留发布内容。</p>
         </details>
         <p id="rss-form-error" class="rss-error-text" role="alert">${escapeHtml(ui.formError)}</p>
-        <div class="card-actions"><button type="submit" class="primary">${ui.formBusy === 'save' ? '正在保存…' : ui.editId === null ? '创建订阅' : '保存配置'}</button><button type="button" data-rss-action="preview">${ui.formBusy === 'preview' ? '正在预览…' : '预览（不保存、不发送）'}</button></div>
+        <div class="card-actions rss-editor-actions"><button type="submit" class="primary">${ui.formBusy === 'save' ? '正在保存…' : ui.editId === null ? '创建订阅' : '保存配置'}</button><button type="button" data-rss-action="preview" title="预览，不保存、不发送">${ui.formBusy === 'preview' ? '正在预览…' : '预览'}</button></div>
       </fieldset>
     </form>
-    <section class="rss-preview" aria-labelledby="rss-preview-title"><h2 id="rss-preview-title">抓取与消息预览</h2><div id="rss-preview-result" aria-live="polite">${previewHtml()}</div></section>
+    <section class="rss-preview" aria-labelledby="rss-preview-title"><h2 id="rss-preview-title">抓取与消息预览</h2><p class="muted">预览不会保存订阅或发送消息。</p><div id="rss-preview-result" aria-live="polite">${previewHtml()}</div></section>
   </section>`;
 }
 
@@ -209,7 +223,7 @@ function historyHtml() {
 
 export function renderSubscriptions(current) {
   return `<div id="subscriptions-view" class="subscriptions-view">
-    ${pageHeader('RSS SUBSCRIPTIONS', '统一订阅管理', 'RSS 抓取与 Telegram 发布在这里管理；QQ 转发继续使用现有规则。', '<button type="button" data-rss-action="refresh">刷新列表</button><button type="button" class="primary" data-rss-action="new">新增订阅</button>')}
+    ${pageHeader('', '订阅', '', '<button type="button" data-rss-action="refresh">刷新列表</button><button type="button" class="primary" data-rss-action="new">新增订阅</button>')}
     <div id="rss-status">${statusBar(current)}</div>
     <details class="rss-disclosure rss-setup"><summary>发布与 QQ 转发的配置说明</summary><ul><li><code>RSS_BOT_TOKEN</code> 可选，未单独配置时默认使用管理 Bot；未配置任何可用 Bot 时仍可 CRUD 和预览。</li><li>发布 Bot 需成为目标频道管理员并具备发消息权限；监听账号也需加入该频道。</li><li>QQ 规则按频道数字 ID 匹配，发送者 Bot 标记保持「任意」，不要限制为真人；然后手动选择 QQ 目标。</li><li>「立即检查」与「重试」仅提交异步任务，不代表已经抓取或发送完成。</li></ul></details>
     <p id="rss-page-notice" class="muted" role="status">${escapeHtml(ui.notice)}</p>
@@ -224,6 +238,15 @@ export function canRefreshSubscriptions(root) {
   return Boolean(view && !ui.draft && !ui.editorLoading && !ui.history && !ui.busy.size && !view.contains(document.activeElement));
 }
 
+// Keep expanded rows open across background refreshes.
+function replaceList(slot, current) {
+  const expanded = new Set(Array.from(slot.querySelectorAll('.entry-more[open]'), (node) => node.closest('[data-rss-id]').dataset.rssId));
+  slot.innerHTML = list(current);
+  for (const card of slot.querySelectorAll('[data-rss-id]')) {
+    if (expanded.has(card.dataset.rssId)) card.querySelector('.entry-more').open = true;
+  }
+}
+
 export function updateSubscriptions(root, current) {
   const view = root.matches?.('#subscriptions-view') ? root : root.querySelector('#subscriptions-view');
   if (!view) return;
@@ -233,7 +256,7 @@ export function updateSubscriptions(root, current) {
   refresh.textContent = current.rssLoading ? '正在刷新…' : '刷新列表';
   const slot = view.querySelector('#rss-list-slot');
   if (!ui.busy.size) {
-    if (!slot.contains(document.activeElement)) slot.innerHTML = list(current);
+    if (!slot.contains(document.activeElement)) replaceList(slot, current);
     else updateFocusedCard(view, current);
   }
   if (ui.draft && !current.rssLoading) {
@@ -266,13 +289,13 @@ function updateFocusedCard(view, current) {
   if (lastError) {
     if (newError) lastError.replaceWith(newError.cloneNode(true));
     else lastError.remove();
-  } else if (newError) focusedCard.querySelector('.card-actions').before(newError.cloneNode(true));
+  } else if (newError) focusedCard.querySelector('.entry-more').before(newError.cloneNode(true));
   const toggle = focusedCard.querySelector('[data-rss-action="toggle"]');
   if (toggle) toggle.textContent = subscription.enabled ? '停用' : '启用';
   focusedCard.querySelector('[data-rss-action="test"]').textContent = fresh.querySelector('[data-rss-action="test"]').textContent;
   const retry = focusedCard.querySelector('[data-rss-action="retry"]');
   if (subscription.failed_count > 0 && !retry) {
-    focusedCard.querySelector('[data-rss-action="history"]').before(fresh.querySelector('[data-rss-action="retry"]').cloneNode(true));
+    focusedCard.querySelector('.rss-summary-line').append(fresh.querySelector('[data-rss-action="retry"]').cloneNode(true));
   } else if (retry) retry.hidden = !(subscription.failed_count > 0) && retry !== document.activeElement;
 }
 
@@ -354,7 +377,7 @@ function setFormBusy(view, action) {
   form.querySelector('fieldset').disabled = Boolean(action);
   view.querySelector('[data-rss-action="cancel"]').disabled = Boolean(action);
   form.querySelector('[type="submit"]').textContent = action === 'save' ? '正在保存…' : ui.editId === null ? '创建订阅' : '保存配置';
-  form.querySelector('[data-rss-action="preview"]').textContent = action === 'preview' ? '正在预览…' : '预览（不保存、不发送）';
+  form.querySelector('[data-rss-action="preview"]').textContent = action === 'preview' ? '正在预览…' : '预览';
   updateFormHints(form);
 }
 
@@ -414,7 +437,10 @@ async function submitForm(view, previewOnly) {
     if (previewOnly) {
       ui.preview = result;
       ui.previewStale = false;
-      if (currentView) currentView.querySelector('#rss-preview-result').innerHTML = previewHtml();
+      if (currentView) {
+        currentView.querySelector('#rss-preview-result').innerHTML = previewHtml();
+        currentView.querySelector('.rss-preview').scrollIntoView({ block: 'start' });
+      }
     } else {
       ui.notice = `已保存订阅「${result.name || payload.name}」。${!ui.original?.initialized || ui.original.feed_url !== payload.feed_url ? payload.initial_policy === 'skip' ? '首次只建立基线，不发送旧文章。' : '首次将最近条目加入发送队列。' : '已发布条目不会重发。'}`;
       if (currentView) {
@@ -613,7 +639,7 @@ export function bindSubscriptions(root, navigate) {
     queueMicrotask(() => {
       if (!view.isConnected || ui.busy.size) return;
       const slot = view.querySelector('#rss-list-slot');
-      if (!slot.contains(document.activeElement)) slot.innerHTML = list(state);
+      if (!slot.contains(document.activeElement)) replaceList(slot, state);
     });
   });
   view.addEventListener('click', async (event) => {

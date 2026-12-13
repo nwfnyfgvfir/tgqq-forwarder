@@ -1,6 +1,6 @@
-import { api } from '../api.js?v=20261203-miniapp';
-import { escapeHtml, pageHeader, ruleTargetsOf, short, updateNotice } from '../components.js?v=20261203-miniapp';
-import { applyRuleChange, refreshRules, setState } from '../state.js?v=20261203-miniapp';
+import { api } from '../api.js?v=20261213-v090';
+import { escapeHtml, pageHeader, platformLabel, ruleTargetsOf, short, updateNotice } from '../components.js?v=20261213-v090';
+import { applyRuleChange, refreshRules, setState } from '../state.js?v=20261213-v090';
 
 const DEFAULT_TEMPLATE = '# {source_title_md}\n\n**发送者：{sender_name_md}**\n\n{text}\n\n{footer_note}';
 const TARGET_TYPES_BY_PLATFORM = {
@@ -27,121 +27,131 @@ export function renderRuleStudio(state) {
   telegramAccountIds = state.options?.telegram_account_ids || [];
   const initialTargets = ruleTargetsOf(editRule);
   return `
-    ${pageHeader('', editRule?.id ? `编辑规则 #${editRule.id}` : '新建规则', '')}
+    ${pageHeader('', editRule?.id ? `编辑规则 #${editRule.id}` : '新建规则', '', '<button type="button" data-action="studio-back">返回</button>')}
     <form id="rule-form" class="studio-layout" data-edit-id="${editRule?.id || ''}" novalidate>
       <fieldset class="studio-main">
-        <section class="panel step-block">
-          <div><h2>消息来源</h2><p>平台、账号或会话留空时匹配任意来源。</p></div>
-          <label>规则名称<input name="name" required maxlength="120" value="${escapeHtml(editRule?.name || '')}" placeholder="例如：AI 资讯转发" /></label>
-          <div class="grid-2">
-            <label>来源平台<select name="source_platform">
-              ${option('', '任意平台', sourcePlatform)}
-              ${option('telegram', 'Telegram', sourcePlatform)}
-              ${option('weixin', '个人微信', sourcePlatform)}
-              ${option('qq', 'QQ 机器人', sourcePlatform)}
-            </select></label>
-            <label>监听账号<select name="source_account_id">
-              ${option('', '任意账号', editRule?.source_account_id || '')}
-              ${(state.options?.telegram_account_ids || []).map((item) => option(item, `TG · ${item}`, editRule?.source_account_id || '')).join('')}
-              ${weixinAccountId ? option(weixinAccountId, `微信 · ${weixinAccountId}`, editRule?.source_account_id || '') : ''}
-            </select></label>
-          </div>
-          <p class="muted" data-qq-account-hint hidden>QQ 消息由当前配置的机器人接收。</p>
-          <div class="grid-2">
-            <label>来源会话 ID<input name="source_chat_id" value="${escapeHtml(editRule?.source_chat_id ?? '')}" placeholder="留空匹配任意会话" /></label>
-            <label>会话类型<select name="source_chat_type">
-              ${option('', '任意', editRule?.source_chat_type)}
-              ${option('channel', '频道', editRule?.source_chat_type)}
-              ${option('group', '群组', editRule?.source_chat_type)}
-              ${option('private', '私聊', editRule?.source_chat_type)}
-              ${option('unknown', '未知', editRule?.source_chat_type)}
-            </select></label>
-          </div>
-          <div class="picker-row" data-source-panel="telegram">
-            <label>Telegram 会话<input id="dialog-query" type="search" enterkeyhint="search" placeholder="输入会话名或 ID" /></label>
-            <button type="button" data-action="search-dialogs">搜索会话</button>
-          </div>
-          <div class="choice-list dialog-results" id="dialog-results" data-source-panel="telegram" aria-live="polite" hidden></div>
-          <details class="studio-disclosure" ${editRule?.source_sender_id != null || editRule?.source_sender_is_bot != null ? 'open' : ''}>
-            <summary>发送者筛选</summary>
+        <details class="panel editor-step" open>
+          <summary><b>01</b> 消息来源<span data-step-summary></span></summary>
+          <div class="step-block">
+            <p>平台、账号或会话留空时匹配任意来源。</p>
+            <label>规则名称<input name="name" required maxlength="120" value="${escapeHtml(editRule?.name || '')}" placeholder="例如：AI 资讯转发" /></label>
             <div class="grid-2">
-              <label>发送者 ID<input name="source_sender_id" value="${escapeHtml(editRule?.source_sender_id ?? '')}" placeholder="留空匹配任意发送者" /></label>
-              <label>发送者类型<select name="source_sender_is_bot">
-                ${option('', '任意', boolToSelect(editRule?.source_sender_is_bot))}
-                ${option('true', '只匹配 Bot', boolToSelect(editRule?.source_sender_is_bot))}
-                ${option('false', '只匹配真人', boolToSelect(editRule?.source_sender_is_bot))}
+              <label>来源平台<select name="source_platform">
+                ${option('', '任意平台', sourcePlatform)}
+                ${option('telegram', 'Telegram', sourcePlatform)}
+                ${option('weixin', '个人微信', sourcePlatform)}
+                ${option('qq', 'QQ 机器人', sourcePlatform)}
+              </select></label>
+              <label>监听账号<select name="source_account_id">
+                ${option('', '任意账号', editRule?.source_account_id || '')}
+                ${(state.options?.telegram_account_ids || []).map((item) => option(item, `TG · ${item}`, editRule?.source_account_id || '')).join('')}
+                ${weixinAccountId ? option(weixinAccountId, `微信 · ${weixinAccountId}`, editRule?.source_account_id || '') : ''}
               </select></label>
             </div>
-          </details>
-        </section>
-        <section class="panel step-block">
-          <div><h2>投递目标</h2><p>可添加多个目标，每个目标单独投递和记录结果。</p></div>
-          <div id="target-list" class="target-list">${initialTargets.map(targetRowHtml).join('')}</div>
-          <div class="target-toolbar">
-            <button type="button" data-action="add-target">＋ 添加目标</button>
-          </div>
-          <details class="studio-disclosure">
-            <summary>从会话和联系人选取</summary>
-            <div class="target-sources">
-              <div>
-                <h3>QQ 缓存目标</h3>
-                <div class="choice-list horizontal" id="qq-targets">${renderTargets(state.qqTargets || [], initialTargets)}</div>
-              </div>
-              <div>
-                <h3>微信联系人</h3>
-                <div class="choice-list horizontal" id="weixin-contacts">${renderWeixinContacts(state.options?.weixin_contacts || [], initialTargets)}</div>
-                <p class="muted">缺少联系人或凭据已过期时，请让对方先给本微信号发一条消息，再重新打开管理台。</p>
-              </div>
-              <div>
-                <h3>Telegram 会话</h3>
-                <div class="picker-row">
-                  <label>会话名或 ID<input id="tg-target-query" type="search" enterkeyhint="search" /></label>
-                  <button type="button" data-action="search-tg-targets">搜索目标</button>
-                </div>
-                <div class="choice-list horizontal dialog-results" id="tg-target-results" aria-live="polite" hidden></div>
-                <p class="muted">Telegram 目标也可填写 chat_id、@用户名或 <code>me</code>（用户账号的收藏夹）。</p>
-              </div>
-            </div>
-          </details>
-        </section>
-        <section class="panel step-block">
-          <div><h2>匹配条件</h2></div>
-          <label>匹配模式<select name="match_mode">
-            ${option('keywords', '关键词任意命中', editRule?.match_mode || 'keywords')}
-            ${option('regex', '正则表达式', editRule?.match_mode)}
-            ${option('all', '全部消息', editRule?.match_mode)}
-          </select></label>
-          <label data-match-mode="keywords">关键词<textarea name="keywords" rows="2" placeholder="用空格、逗号、分号或换行分隔">${escapeHtml((editRule?.keywords || []).join(', '))}</textarea></label>
-          <label data-match-mode="regex">包含正则<textarea name="text_include_regex" rows="2">${escapeHtml(editRule?.match_mode === 'regex' ? editRule.text_include_regex || '' : '')}</textarea></label>
-          <p class="muted" data-match-mode="all">匹配指定来源的全部消息，排除条件仍然生效。</p>
-          <details class="studio-disclosure" ${editRule?.text_exclude_regex || editRule?.media_types?.length || editRule?.qq_skip_keywords?.length || editRule?.priority ? 'open' : ''}>
-            <summary>排除条件、媒体类型与优先级</summary>
+            <p class="muted" data-qq-account-hint hidden>QQ 消息由当前配置的机器人接收。</p>
             <div class="grid-2">
-              <label>排除正则<textarea name="text_exclude_regex" rows="2" placeholder="命中后跳过">${escapeHtml(editRule?.text_exclude_regex || '')}</textarea></label>
-              <label>媒体类型<input name="media_types" value="${escapeHtml((editRule?.media_types || []).join(', '))}" placeholder="例如 photo, video" /></label>
-              <label>QQ 屏蔽词<input name="qq_skip_keywords" value="${escapeHtml((editRule?.qq_skip_keywords || []).join(', '))}" placeholder="命中后 QQ 仅发送提醒" /></label>
-              <label>优先级<input name="priority" type="number" value="${escapeHtml(editRule?.priority ?? 0)}" /></label>
+              <label>来源会话 ID<input name="source_chat_id" value="${escapeHtml(editRule?.source_chat_id ?? '')}" placeholder="留空匹配任意会话" /></label>
+              <label>会话类型<select name="source_chat_type">
+                ${option('', '任意', editRule?.source_chat_type)}
+                ${option('channel', '频道', editRule?.source_chat_type)}
+                ${option('group', '群组', editRule?.source_chat_type)}
+                ${option('private', '私聊', editRule?.source_chat_type)}
+                ${option('unknown', '未知', editRule?.source_chat_type)}
+              </select></label>
             </div>
-          </details>
-        </section>
-        <section class="panel step-block">
-          <div><h2>消息模板</h2></div>
-          <label>转发内容<textarea name="message_template" rows="6" required>${escapeHtml(editRule?.message_template || DEFAULT_TEMPLATE)}</textarea></label>
-          <div class="variable-cloud" aria-label="插入模板变量">
-            ${(state.options?.template_variables || []).map((item) => `<button type="button" data-action="insert-var" data-var="${escapeHtml(item)}">{${escapeHtml(item)}}</button>`).join('')}
+            <div class="picker-row" data-source-panel="telegram">
+              <label>Telegram 会话<input id="dialog-query" type="search" enterkeyhint="search" placeholder="输入会话名或 ID" /></label>
+              <button type="button" data-action="search-dialogs">搜索会话</button>
+            </div>
+            <div class="choice-list dialog-results" id="dialog-results" data-source-panel="telegram" aria-live="polite" hidden></div>
+            <details class="studio-disclosure" ${editRule?.source_sender_id != null || editRule?.source_sender_is_bot != null ? 'open' : ''}>
+              <summary>发送者筛选</summary>
+              <div class="grid-2">
+                <label>发送者 ID<input name="source_sender_id" value="${escapeHtml(editRule?.source_sender_id ?? '')}" placeholder="留空匹配任意发送者" /></label>
+                <label>发送者类型<select name="source_sender_is_bot">
+                  ${option('', '任意', boolToSelect(editRule?.source_sender_is_bot))}
+                  ${option('true', '只匹配 Bot', boolToSelect(editRule?.source_sender_is_bot))}
+                  ${option('false', '只匹配真人', boolToSelect(editRule?.source_sender_is_bot))}
+                </select></label>
+              </div>
+            </details>
           </div>
-          <label class="switch-line"><input name="enabled" type="checkbox" ${editRule?.enabled === false ? '' : 'checked'} /> 保存后启用规则</label>
-        </section>
+        </details>
+        <details class="panel editor-step" open>
+          <summary><b>02</b> 投递目标<span data-step-summary></span></summary>
+          <div class="step-block">
+            <p>可添加多个目标，每个目标单独投递和记录结果。</p>
+            <div id="target-list" class="target-list">${initialTargets.map(targetRowHtml).join('')}</div>
+            <div class="target-toolbar">
+              <button type="button" data-action="add-target">＋ 添加目标</button>
+            </div>
+            <details class="studio-disclosure">
+              <summary>从会话和联系人选取</summary>
+              <div class="target-sources">
+                <div>
+                  <h3>QQ 缓存目标</h3>
+                  <div class="choice-list horizontal" id="qq-targets">${renderTargets(state.qqTargets || [], initialTargets)}</div>
+                </div>
+                <div>
+                  <h3>微信联系人</h3>
+                  <div class="choice-list horizontal" id="weixin-contacts">${renderWeixinContacts(state.options?.weixin_contacts || [], initialTargets)}</div>
+                  <p class="muted">缺少联系人或凭据已过期时，请让对方先给本微信号发一条消息，再重新打开管理台。</p>
+                </div>
+                <div>
+                  <h3>Telegram 会话</h3>
+                  <div class="picker-row">
+                    <label>会话名或 ID<input id="tg-target-query" type="search" enterkeyhint="search" /></label>
+                    <button type="button" data-action="search-tg-targets">搜索目标</button>
+                  </div>
+                  <div class="choice-list horizontal dialog-results" id="tg-target-results" aria-live="polite" hidden></div>
+                  <p class="muted">Telegram 目标也可填写 chat_id、@用户名或 <code>me</code>（用户账号的收藏夹）。</p>
+                </div>
+              </div>
+            </details>
+          </div>
+        </details>
+        <details class="panel editor-step" open>
+          <summary><b>03</b> 匹配条件<span data-step-summary></span></summary>
+          <div class="step-block">
+            <label>匹配模式<select name="match_mode">
+              ${option('keywords', '关键词任意命中', editRule?.match_mode || 'keywords')}
+              ${option('regex', '正则表达式', editRule?.match_mode)}
+              ${option('all', '全部消息', editRule?.match_mode)}
+            </select></label>
+            <label data-match-mode="keywords">关键词<textarea name="keywords" rows="2" placeholder="用空格、逗号、分号或换行分隔">${escapeHtml((editRule?.keywords || []).join(', '))}</textarea></label>
+            <label data-match-mode="regex">包含正则<textarea name="text_include_regex" rows="2">${escapeHtml(editRule?.match_mode === 'regex' ? editRule.text_include_regex || '' : '')}</textarea></label>
+            <p class="muted" data-match-mode="all">匹配指定来源的全部消息，排除条件仍然生效。</p>
+            <details class="studio-disclosure" ${editRule?.text_exclude_regex || editRule?.media_types?.length || editRule?.qq_skip_keywords?.length || editRule?.priority ? 'open' : ''}>
+              <summary>排除条件、媒体类型与优先级</summary>
+              <div class="grid-2">
+                <label>排除正则<textarea name="text_exclude_regex" rows="2" placeholder="命中后跳过">${escapeHtml(editRule?.text_exclude_regex || '')}</textarea></label>
+                <label>媒体类型<input name="media_types" value="${escapeHtml((editRule?.media_types || []).join(', '))}" placeholder="例如 photo, video" /></label>
+                <label>QQ 屏蔽词<input name="qq_skip_keywords" value="${escapeHtml((editRule?.qq_skip_keywords || []).join(', '))}" placeholder="命中后 QQ 仅发送提醒" /></label>
+                <label>优先级<input name="priority" type="number" value="${escapeHtml(editRule?.priority ?? 0)}" /></label>
+              </div>
+            </details>
+          </div>
+        </details>
+        <details class="panel editor-step">
+          <summary><b>04</b> 消息模板<span data-step-summary></span></summary>
+          <div class="step-block">
+            <label>转发内容<textarea name="message_template" rows="6" required>${escapeHtml(editRule?.message_template || DEFAULT_TEMPLATE)}</textarea></label>
+            <div class="variable-cloud" aria-label="插入模板变量">
+              ${(state.options?.template_variables || []).map((item) => `<button type="button" data-action="insert-var" data-var="${escapeHtml(item)}">{${escapeHtml(item)}}</button>`).join('')}
+            </div>
+          </div>
+        </details>
+        <label class="switch-line"><input name="enabled" type="checkbox" ${editRule?.enabled === false ? '' : 'checked'} /> 保存后启用规则</label>
       </fieldset>
       <aside class="studio-aside" aria-labelledby="preview-title">
         <section class="panel studio-preview">
           <div class="panel-head"><h2 id="preview-title">规则预览</h2></div>
           <label>测试文本<textarea name="preview_text" rows="3">AI news from Telegram\nhttps://example.com</textarea></label>
-          <button type="button" data-action="preview-rule">生成预览</button>
           <pre id="preview-output" class="preview-output" aria-live="polite">输入测试文本后可查看匹配结果。</pre>
         </section>
         <div class="studio-actions">
           <p id="rule-form-notice" class="action-notice" role="status"></p>
+          <button type="button" data-action="preview-rule">生成预览</button>
           <button type="submit" class="primary save-button">${editRule?.id ? '保存编辑' : '创建规则'}</button>
         </div>
       </aside>
@@ -149,7 +159,23 @@ export function renderRuleStudio(state) {
   `;
 }
 
-export function bindRuleStudio(root, navigate) {
+function updateStepSummaries(form) {
+  const fields = form.elements;
+  const targets = targetsFromForm(form);
+  const summaries = [
+    `${platformLabel(fields.source_platform.value)} · ${fields.source_chat_id.value.trim() || '任意会话'}`,
+    targets.length ? `${targets.length} 个目标` : '未选择',
+    fields.match_mode.selectedOptions[0]?.textContent,
+    fields.message_template.value.trim() === DEFAULT_TEMPLATE ? '默认模板' : '自定义模板',
+  ];
+  form.querySelectorAll('[data-step-summary]').forEach((node, index) => { node.textContent = summaries[index]; });
+}
+
+function revealField(field) {
+  for (let node = field.closest('details'); node; node = node.parentElement?.closest('details')) node.open = true;
+}
+
+export function bindRuleStudio(root, navigate, onSaved) {
   const form = root.querySelector('#rule-form');
   const save = form.querySelector('.save-button');
   const saveLabel = save.textContent;
@@ -188,11 +214,26 @@ export function bindRuleStudio(root, navigate) {
       syncTargetRow(event.target.closest('[data-target-row]'));
     }
   });
-  form.addEventListener('input', () => updateNotice(notice, null));
+  updateStepSummaries(form);
+  let previewGenerated = false;
+  const markChanged = () => {
+    updateStepSummaries(form);
+    updateNotice(notice, null);
+    if (previewGenerated) {
+      previewOutput.textContent = '内容已改，请重新生成预览。';
+      previewGenerated = false;
+    }
+  };
+  form.addEventListener('input', markChanged);
+  form.addEventListener('change', markChanged);
 
   form.addEventListener('click', async (event) => {
     const target = buttonFromEvent(event, form);
     if (!target || busy) return;
+    // Buttons that populate fields programmatically don't dispatch input events.
+    if (target.matches('[data-dialog-id], [data-tg-target-id], [data-weixin-user], [data-target-id], [data-action="add-target"], [data-action="remove-target"], [data-action="insert-var"]')) {
+      queueMicrotask(markChanged);
+    }
     if (target.matches('#dialog-results button[data-dialog-id]')) {
       selectDialog(target, form);
       resetSourceSearch();
@@ -239,6 +280,8 @@ export function bindRuleStudio(root, navigate) {
       setBusy('preview');
       try {
         await preview(form, previewOutput, payload);
+        previewGenerated = true;
+        if (form.isConnected) form.querySelector('.studio-preview').scrollIntoView({ block: 'nearest' });
       } finally {
         setBusy('');
       }
@@ -260,10 +303,14 @@ export function bindRuleStudio(root, navigate) {
       let action = editId ? '已保存规则' : '已创建规则';
       if (!editId && !result.created) action = result.updated ? '配置已合并到规则' : '已存在相同配置的规则';
       applyRuleChange(saved.id, saved);
-      setState({ rulesNotice: { text: `${action}「${saved.name}」。` } });
+      const success = { text: `${action}「${saved.name}」。` };
       tg?.HapticFeedback?.notificationOccurred?.('success');
-      if (form.isConnected) navigate('rules');
-      else if (result.removed_duplicate_count) refreshRules();
+      if (form.isConnected && onSaved) onSaved(saved, success);
+      else {
+        setState({ rulesNotice: success });
+        if (form.isConnected) navigate('rules');
+        else if (result.removed_duplicate_count) refreshRules();
+      }
     } catch (error) {
       updateNotice(notice, { text: `保存失败：${error.message}`, error: true });
       tg?.HapticFeedback?.notificationOccurred?.('error');
@@ -328,8 +375,7 @@ function validatedPayload(form, notice, requireTarget) {
   fields.text_include_regex.setCustomValidity(missingRegex ? '请填写包含正则，或选择其他匹配模式。' : '');
   const invalid = Array.from(fields).find((field) => field.willValidate && !field.validity.valid);
   if (invalid) {
-    const disclosure = invalid.closest('details');
-    if (disclosure) disclosure.open = true;
+    revealField(invalid);
     updateNotice(notice, { text: invalid.validationMessage, error: true });
     invalid.reportValidity();
     return null;
@@ -337,6 +383,7 @@ function validatedPayload(form, notice, requireTarget) {
   if (requireTarget && !payload.targets.length) {
     updateNotice(notice, { text: '请填写至少一个目标 ID。', error: true });
     const firstTarget = form.querySelector('[data-field="target_id"]') || form.querySelector('[data-action="add-target"]');
+    revealField(firstTarget);
     firstTarget.focus();
     return null;
   }
