@@ -1,5 +1,53 @@
 /* --accent is a solid fill. Use --link for small text and thin lines,
    especially with the light amber palette. */
+:root[data-theme="tide"][data-color-scheme="light"] {
+  --bg: #F4F3ED;
+  --panel: #FFFDF9;
+  --line: #D8DED6;
+  --ink: #142F38;
+  --muted: #566966;
+  --accent: #006E6A;
+  --on-accent: #FFFFFF;
+  --good: #066F5B;
+  --warning: #925616;
+  --danger: #B53E30;
+  --accent-soft: #DDEEE7;
+  --panel-strong: #F1F2EB;
+  --nav: #FBFAF5;
+  --signal: #B6472E;
+  --sky: #E4F0E9;
+  --letter: #355952;
+  --mode-bar: #ECEFE7;
+  --selected: #005B58;
+  --good-soft: #DAEFE4;
+  --bad-soft: #FCE9DD;
+  --haze: 228,240,233;
+  --coast: url("./tide-dawn.svg");
+}
+:root[data-theme="tide"][data-color-scheme="dark"] {
+  --bg: #0B161E;
+  --panel: #10232E;
+  --line: #25404B;
+  --ink: #E9F5F0;
+  --muted: #A2BDBF;
+  --accent: #67E2CF;
+  --on-accent: #073433;
+  --good: #75DDC3;
+  --warning: #F4BF76;
+  --danger: #FFA085;
+  --accent-soft: #183D42;
+  --panel-strong: #152C38;
+  --nav: #0D1C26;
+  --signal: #FFB969;
+  --sky: #102D40;
+  --letter: #B0DBD3;
+  --mode-bar: #102630;
+  --selected: #8FE8D9;
+  --good-soft: #183B3A;
+  --bad-soft: #4A2A28;
+  --haze: 16,45,64;
+  --coast: url("./tide-night.svg");
+}
 :root[data-theme="mint"][data-color-scheme="light"] {
   --bg: #F5F7F9;
   --panel: #FFFFFF;
@@ -140,6 +188,10 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: .5rem;
 }
+.theme-options.theme-palettes { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 500px) {
+  .theme-options.theme-palettes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .theme-options + .theme-options { margin-top: .65rem; }
 .theme-options button {
   min-width: 0;
@@ -155,6 +207,8 @@
   background: var(--accent);
   border-color: var(--accent);
 }
+.theme-options [data-palette="tide"] { --sample: linear-gradient(125deg, #006E6A 70%, #F4A563 70%); }
+[data-color-scheme="dark"] [data-palette="tide"] { --sample: linear-gradient(125deg, #67E2CF 70%, #FFB969 70%); }
 .theme-options [data-palette="mint"] { --sample: #116D62; }
 .theme-options [data-palette="blue"] { --sample: #2446CB; }
 .theme-options [data-palette="amber"] { --sample: #F5B446; }

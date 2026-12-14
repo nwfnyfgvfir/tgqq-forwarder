@@ -1,3 +1,5 @@
+import { renderModeToggle } from './themes.js?v=20261214-tide';
+
 export function escapeHtml(value) {
   return String(value ?? '')
     .replaceAll('&', '&amp;')
@@ -36,14 +38,31 @@ export function platformLabel(value) {
   return '任意';
 }
 
-export function statTile(label, value, hint, state = 'neutral') {
-  return `
-    <article class="stat-tile stat-${state}">
-      <span>${escapeHtml(label)}</span>
-      <strong>${escapeHtml(value)}</strong>
-      ${hint ? `<em>${escapeHtml(hint)}</em>` : ''}
-    </article>
-  `;
+// Keep platform names and status labels consistent between overview and diagnostics.
+export function channelStatuses(status) {
+  const accounts = status?.telegram_accounts || [];
+  const connected = accounts.filter((item) => item.connected).length;
+  const telegramLabel = accounts.length
+    ? `${connected}/${accounts.length} 在线`
+    : status?.telegram_connected ? '在线' : '离线';
+  const qqLabel = {
+    running: '运行中',
+    'not-started': '未启动',
+    stopped: '已停止',
+  }[status?.qq_status] || '连接异常';
+  const weixin = status?.weixin;
+  const weixinLabel = !weixin?.logged_in ? '未登录' : weixin.connected ? '已连接' : '连接中';
+  function channel(name, enabled, label, healthy, hint) {
+    if (!status) return { name, label: '状态未知', tone: 'neutral', hint: '' };
+    if (!enabled) return { name, label: '未启用', tone: 'neutral', hint: '查看配置' };
+    return { name, label, tone: healthy ? 'good' : 'warning', hint };
+  }
+  return {
+    telegram: channel('Telegram', status?.telegram_enabled !== false, telegramLabel,
+      accounts.length ? connected === accounts.length : status?.telegram_connected, '监听账号'),
+    qq: channel('QQ 机器人', status?.qq_enabled, qqLabel, status?.qq_status === 'running', 'WebSocket'),
+    weixin: channel('个人微信', weixin?.enabled, weixinLabel, weixin?.connected, `${weixin?.contacts ?? 0} 位联系人`),
+  };
 }
 
 export function pageHeader(kicker, title, body, actionHtml = '') {
@@ -72,7 +91,6 @@ export function emptyState(title, body, actionHtml = '') {
 
 const navIcons = {
   dashboard: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
-  studio: 'M12 4v16 M4 12h16',
   rules: 'M4 5h10m0 0-3-3m3 3-3 3 M20 19H10m0 0 3-3m-3 3 3 3 M4 5v10a4 4 0 0 0 4 4 M20 19V9a4 4 0 0 0-4-4',
   subscriptions: 'M4 4a16 16 0 0 1 16 16 M4 10a10 10 0 0 1 10 10 M5.5 17a1.5 1.5 0 1 1 0 3 1.5 1.5 0 1 1 0-3',
   logs: 'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4',
@@ -89,7 +107,6 @@ export function renderShell(inner, state) {
   const nav = [
     ['dashboard', '总览'],
     ['rules', '规则'],
-    ['studio', '新建规则'],
     ['subscriptions', '订阅'],
     ['logs', '日志'],
     ['system', '系统'],
@@ -105,6 +122,7 @@ export function renderShell(inner, state) {
           <span>Forwarder</span>
         </div>
         <nav aria-label="主导航">${nav}</nav>
+        ${state.route === 'system' ? '' : renderModeToggle()}
         <footer>
           <span>操作者</span>
           <strong>${escapeHtml(name)}</strong>
@@ -175,19 +193,6 @@ export function ruleCard(rule) {
         </div>
       </details>
       <p class="action-notice" data-rule-notice role="status"></p>
-    </article>
-  `;
-}
-
-export function logRow(log) {
-  const statusLabels = { success: '成功', failed: '失败', skipped: '跳过', pending: '挂起' };
-  const state = log.status === 'success' ? 'good' : log.status === 'failed' ? 'bad' : 'warning';
-  return `
-    <article class="log-row">
-      <div>${statusPill(statusLabels[log.status] || log.status, state)}<strong>#${escapeHtml(log.id)}</strong></div>
-      <p>${platformLabel(log.source_platform)} 账号 ${escapeHtml(log.tg_account_id ?? '-')} · ${escapeHtml(log.tg_chat_id ?? '-')} / ${escapeHtml(log.tg_message_id ?? '-')} → ${platformLabel(log.target_platform)} ${escapeHtml(log.qq_target_type)}:${escapeHtml(short(log.qq_target_id, 22))}</p>
-      <small>${escapeHtml(formatDate(log.created_at))} · 规则 ${escapeHtml(log.rule_id ?? '-')}</small>
-      ${log.error_message ? `<pre>${escapeHtml(log.error_message)}</pre>` : ''}
     </article>
   `;
 }

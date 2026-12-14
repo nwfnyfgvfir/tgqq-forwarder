@@ -1,5 +1,5 @@
-import { emptyState, escapeHtml, statTile, statusPill, updateNotice } from '../components.js?v=20261213-v090';
-import { updateDeliveryList } from './logs.js?v=20261213-v090';
+import { channelStatuses, emptyState, statusPill, updateNotice } from '../components.js?v=20261214-tide';
+import { updateDeliveryList } from './logs.js?v=20261214-tide';
 
 export function renderDashboard() {
   return `
@@ -15,54 +15,52 @@ export function renderDashboard() {
           <button type="button" class="primary" data-route="studio">新建规则</button>
         </div>
       </header>
+      <p id="dashboard-rule-notice" class="action-notice" role="status"></p>
       <p id="pause-notice" class="action-notice" role="status"></p>
       <p id="dashboard-status-error" class="action-notice" role="status"></p>
       <section class="panel dashboard-strip" aria-label="通道、队列与规则">
-        <div id="dashboard-signals"></div>
-        <button type="button" class="dashboard-rules" data-route="rules">
-          <span>已启用规则</span>
-          <strong id="dashboard-rule-count"></strong>
-          <span>查看规则 <span aria-hidden="true">→</span></span>
-        </button>
+        <div class="dashboard-chart">
+          <div class="chart-total"><span>累计转发日志</span><strong id="dashboard-total"></strong></div>
+          <button type="button" class="dashboard-rules" data-route="rules">
+            <span>已启用规则</span>
+            <strong id="dashboard-rule-count"></strong>
+            <span>查看规则 <span aria-hidden="true">→</span></span>
+          </button>
+          <div class="dashboard-queue"><span>待处理消息</span><strong id="dashboard-queue-size"></strong></div>
+        </div>
+        <div id="dashboard-signals" role="group" aria-label="通道状态">
+          ${Object.keys(channelStatuses()).map((platform) => `
+            <button type="button" class="stat-tile" data-route="system" data-platform="${platform}">
+              <span></span><strong></strong><em></em>
+            </button>`).join('')}
+        </div>
       </section>
       <section class="panel delivery-panel" aria-labelledby="dashboard-recent-title">
         <div class="delivery-tools">
           <div>
             <h2 id="dashboard-recent-title">最近转发</h2>
-            <p id="dashboard-log-count" class="muted"></p>
+            <button type="button" id="dashboard-log-count" data-route="logs" data-status="failed" hidden></button>
           </div>
-          <button type="button" data-route="logs">查看日志</button>
+          <button type="button" data-route="logs" data-status="">查看全部日志</button>
         </div>
         <p id="dashboard-logs-error" class="action-notice" role="status"></p>
         <div id="dashboard-recent-logs" class="delivery-list"></div>
       </section>
-      <details class="panel dashboard-details">
-        <summary>连接详情</summary>
-        <div id="dashboard-connections" class="status-lanes"></div>
-      </details>
     </div>
   `;
 }
 
-function connectionTiles(status) {
-  const accounts = status.telegram_accounts || [];
-  const connected = accounts.filter((item) => item.connected).length;
-  const telegramLabel = accounts.length
-    ? `${connected}/${accounts.length} 在线`
-    : status.telegram_connected ? '在线' : '离线';
-  const qqLabel = {
-    running: '运行中',
-    'not-started': '未启动',
-    stopped: '已停止',
-  }[status.qq_status] || '连接异常';
-  const weixin = status.weixin;
-  const weixinLabel = !weixin?.logged_in ? '未登录' : weixin.connected ? '已连接' : '连接中';
-  return `
-    ${statTile('Telegram', telegramLabel, '监听账号', status.telegram_connected ? 'good' : 'warning')}
-    ${statTile('QQ 机器人', status.qq_enabled ? qqLabel : '未启用', 'WebSocket', status.qq_status === 'running' ? 'good' : 'neutral')}
-    ${weixin?.enabled ? statTile('个人微信', weixinLabel, `${weixin.contacts ?? 0} 位联系人`, weixin.connected ? 'good' : 'warning') : ''}
-    ${statTile('待处理消息', status.queue_size, `队列上限 ${status.queue_max_size}`, status.queue_size > 0 ? 'warning' : 'neutral')}
-  `;
+function updateChannels(root, status) {
+  // Never replace a focused channel button on the 15 s poll.
+  const channels = channelStatuses(status);
+  for (const button of root.querySelectorAll('#dashboard-signals [data-platform]')) {
+    const channel = channels[button.dataset.platform];
+    button.className = `stat-tile stat-${channel.tone}`;
+    button.querySelector('span').textContent = channel.name;
+    button.querySelector('strong').textContent = channel.label;
+    button.querySelector('em').textContent = channel.hint;
+    button.setAttribute('aria-label', `${channel.name} · ${channel.label}，查看通道详情`);
+  }
 }
 
 export function updateDashboard(root, current, patch) {
@@ -82,26 +80,28 @@ export function updateDashboard(root, current, patch) {
     updateNotice(root.querySelector('#pause-notice'), current.pauseNotice);
   }
   if (!patch || 'status' in patch) {
-    root.querySelector('#dashboard-signals').innerHTML = status ? connectionTiles(status) : '';
+    updateChannels(root, status);
+    root.querySelector('#dashboard-total').textContent = status?.total_logs?.toLocaleString('zh-CN') ?? '—';
     root.querySelector('#dashboard-rule-count').textContent = status
       ? `${status.enabled_rules} / ${status.total_rules}`
       : '暂不可用';
-    const accounts = status?.telegram_accounts || [];
-    root.querySelector('#dashboard-connections').innerHTML = status ? `
-      <div>监听账号：${accounts.length ? accounts.map((item) => `${escapeHtml(item.id)} ${item.connected ? '在线' : '离线'}`).join(' · ') : '暂无'}</div>
-      <div>QQ WebSocket：${escapeHtml(status.qq_status)}</div>
-      <div>跨账号去重：${status.telegram_dedupe_cross_account ? '已开启' : '已关闭'}</div>
-    ` : '连接状态暂不可用';
+    root.querySelector('#dashboard-queue-size').textContent = status
+      ? `${status.queue_size} / ${status.queue_max_size}`
+      : '—';
   }
-  if (!patch || 'status' in patch || 'recentLogs' in patch) {
+  if (!patch || 'recentLogs' in patch) {
     const logs = current.recentLogs;
     const failed = logs?.filter((item) => item.status === 'failed').length;
     const shown = Math.min(logs?.length ?? 0, 5);
     root.querySelector('#dashboard-recent-title').textContent = shown ? `最近转发 · ${shown} 条` : '最近转发';
-    root.querySelector('#dashboard-log-count').textContent = [
-      logs?.length ? `最近 ${logs.length} 条中 ${failed} 条失败` : '',
-      status ? `累计 ${status.total_logs} 条日志` : '',
-    ].filter(Boolean).join(' · ');
+    const link = root.querySelector('#dashboard-log-count');
+    link.hidden = !logs?.length;
+    link.classList.toggle('has-failures', failed > 0);
+    if (logs?.length) {
+      const summary = `最近 ${logs.length} 条中 ${failed} 条失败`;
+      link.textContent = `${summary} →`;
+      link.setAttribute('aria-label', `${summary}，查看失败日志`);
+    }
   }
   if (!patch || 'recentLogs' in patch || 'recentLogsError' in patch) {
     const logs = current.recentLogs;

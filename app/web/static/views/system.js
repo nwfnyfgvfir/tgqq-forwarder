@@ -1,7 +1,7 @@
-import { renderThemeSettings } from '../themes.js?v=20261213-v090';
-import { api } from '../api.js?v=20261213-v090';
-import { escapeHtml, pageHeader, statusPill, updateNotice } from '../components.js?v=20261213-v090';
-import { refreshStatus, state } from '../state.js?v=20261213-v090';
+import { renderThemeSettings } from '../themes.js?v=20261214-tide';
+import { api } from '../api.js?v=20261214-tide';
+import { channelStatuses, escapeHtml, pageHeader, statusPill, updateNotice } from '../components.js?v=20261214-tide';
+import { refreshStatus, state } from '../state.js?v=20261214-tide';
 
 let loginPollTimer = null;
 let weixinBusy = false;
@@ -20,6 +20,23 @@ export function renderSystem(state) {
     ${pageHeader('SYSTEM NODE', '系统与部署', '管理运行状态、完整备份与还原。')}
     <p id="system-status-error" class="action-notice" role="status"></p>
     ${renderThemeSettings()}
+    <section class="two-column" aria-label="通道详情">
+      <article id="telegram-panel" class="panel system-platform" tabindex="-1" aria-labelledby="telegram-heading">
+        <div class="panel-head"><h2 id="telegram-heading">Telegram</h2><div id="telegram-status"></div></div>
+        <dl class="kv">
+          <dt>监听账号</dt><dd id="telegram-accounts"></dd>
+          <dt>跨账号去重</dt><dd id="telegram-dedupe"></dd>
+        </dl>
+      </article>
+      <article id="qq-panel" class="panel system-platform" tabindex="-1" aria-labelledby="qq-heading">
+        <div class="panel-head"><h2 id="qq-heading">QQ 机器人</h2><div id="qq-status"></div></div>
+        <dl class="kv">
+          <dt>机器人</dt><dd id="qq-enabled"></dd>
+          <dt>WebSocket</dt><dd id="qq-socket"></dd>
+        </dl>
+      </article>
+    </section>
+    <section class="panel system-platform" id="weixin-panel" tabindex="-1" aria-label="个人微信">${renderWeixinPanel(status.weixin)}</section>
     ${renderBackupPanel()}
     <section class="two-column">
       <article class="panel">
@@ -40,7 +57,6 @@ export function renderSystem(state) {
         </ol>
       </article>
     </section>
-    <section class="panel" id="weixin-panel">${renderWeixinPanel(status.weixin)}</section>
     <details class="panel">
       <summary>API 读数</summary>
       <pre class="json-dump" id="system-status-dump"></pre>
@@ -49,7 +65,7 @@ export function renderSystem(state) {
 }
 
 function renderWeixinPanel(weixin) {
-  if (!weixin) {
+  if (!weixin?.enabled) {
     return `
       <div class="panel-head"><h2>个人微信</h2>${statusPill('未配置', 'muted')}</div>
       <p class="muted">设置 <code>WEIXIN_ENABLED=true</code> 并重启后，可扫码登录个人微信。</p>
@@ -89,10 +105,10 @@ function renderWeixinQr(login) {
 function updateWeixinPanel(root, weixin) {
   const panel = root.querySelector('#weixin-panel');
   if (!panel) return;
-  if (Boolean(panel.querySelector('#weixin-status')) !== Boolean(weixin)) {
+  if (Boolean(panel.querySelector('#weixin-status')) !== Boolean(weixin?.enabled)) {
     panel.innerHTML = renderWeixinPanel(weixin);
   }
-  if (!weixin) return;
+  if (!weixin?.enabled) return;
   panel.querySelector('#weixin-status').innerHTML = statusPill(weixin.logged_in ? '已登录' : '未登录', weixin.logged_in ? 'good' : 'warning');
   panel.querySelector('#weixin-details').innerHTML = `
         <dt>账号</dt><dd>${escapeHtml(weixin.account_user_id || weixin.account_id)}</dd>
@@ -113,6 +129,30 @@ function updateWeixinPanel(root, weixin) {
   updateNotice(panel.querySelector('#weixin-login-hint'), weixinNotice);
 }
 
+// Only focus on entry from a channel, never on subsequent background refreshes.
+export function focusSystemPlatform(root, platform) {
+  if (!['telegram', 'qq', 'weixin'].includes(platform)) return;
+  const panel = root.querySelector(`#${platform}-panel`);
+  panel.focus({ preventScroll: true });
+  panel.scrollIntoView({ block: 'center' });
+}
+
+function updateChannels(root, status) {
+  const channels = channelStatuses(status);
+  for (const platform of ['telegram', 'qq']) {
+    const { label, tone } = channels[platform];
+    root.querySelector(`#${platform}-status`).innerHTML = statusPill(label, tone);
+  }
+  const accounts = status?.telegram_accounts || [];
+  root.querySelector('#telegram-accounts').textContent = accounts.length
+    ? accounts.map((item) => `${item.id} ${item.enabled === false ? '停用' : item.connected ? '在线' : '离线'}`).join(' · ')
+    : status ? '暂无' : '—';
+  root.querySelector('#telegram-dedupe').textContent = !status ? '—' : status.telegram_dedupe_cross_account ? '已开启' : '已关闭';
+  root.querySelector('#qq-enabled').textContent = !status ? '—' : status.qq_enabled ? '已启用' : '未启用';
+  root.querySelector('#qq-socket').textContent = status?.qq_status || '—';
+  updateWeixinPanel(root, status?.weixin);
+}
+
 export function updateSystem(root, current) {
   const status = current.status || {};
   root.querySelector('#mini-app-status').innerHTML = statusPill(status.mini_app_enabled ? '已启用' : '未启用', status.mini_app_enabled ? 'good' : 'warning');
@@ -120,7 +160,7 @@ export function updateSystem(root, current) {
   root.querySelector('#system-status-dump').textContent = JSON.stringify(status, null, 2);
   const error = current.statusError;
   updateNotice(root.querySelector('#system-status-error'), error && { text: `状态读取失败：${error.message}`, error: true });
-  updateWeixinPanel(root, status.weixin);
+  updateChannels(root, current.status);
 }
 
 export function bindSystem(root) {

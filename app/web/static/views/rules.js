@@ -1,6 +1,6 @@
-import { api } from '../api.js?v=20261213-v090';
-import { emptyState, pageHeader, platformLabel, ruleCard, ruleTargetsOf, updateNotice } from '../components.js?v=20261213-v090';
-import { applyRuleChange, navigate, refreshRules, setState, state } from '../state.js?v=20261213-v090';
+import { api } from '../api.js?v=20261214-tide';
+import { emptyState, pageHeader, platformLabel, ruleCard, ruleTargetsOf, updateNotice } from '../components.js?v=20261214-tide';
+import { applyRuleChange, navigate, refreshRules, setState, state } from '../state.js?v=20261214-tide';
 
 const operations = new Map();
 const notices = new Map();

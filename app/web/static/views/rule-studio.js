@@ -1,6 +1,6 @@
-import { api } from '../api.js?v=20261213-v090';
-import { escapeHtml, pageHeader, platformLabel, ruleTargetsOf, short, updateNotice } from '../components.js?v=20261213-v090';
-import { applyRuleChange, refreshRules, setState } from '../state.js?v=20261213-v090';
+import { api } from '../api.js?v=20261214-tide';
+import { escapeHtml, pageHeader, platformLabel, ruleTargetsOf, short, updateNotice } from '../components.js?v=20261214-tide';
+import { applyRuleChange, refreshRules, setState } from '../state.js?v=20261214-tide';
 
 const DEFAULT_TEMPLATE = '# {source_title_md}\n\n**发送者：{sender_name_md}**\n\n{text}\n\n{footer_note}';
 const TARGET_TYPES_BY_PLATFORM = {

@@ -1,9 +1,9 @@
 // Appearance is local to this browser, not part of server or account settings.
 const STORAGE_KEY = 'tgqq.appearance.v1';
-const THEMES = { mint: '石墨薄荷', blue: '群青纸面', amber: '琥珀路线图' };
+const THEMES = { tide: '潮汐信图', mint: '石墨薄荷', blue: '群青纸面', amber: '琥珀路线图' };
 const MODES = { auto: '自动', light: '浅色', dark: '深色' };
 
-let theme = 'mint';
+let theme = 'tide';
 let mode = 'auto';
 let telegram;
 let darkMedia;
@@ -52,6 +52,9 @@ export function applyTheme() {
   }
 
   // Do not re-render the page: keep keyboard focus and any unsaved edits.
+  document.querySelectorAll('[data-appearance-shortcut] [data-mode]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  });
   const panel = document.querySelector('[data-appearance]');
   if (!panel) return;
   panel.querySelectorAll('[data-palette]').forEach((button) => {
@@ -64,7 +67,7 @@ export function applyTheme() {
 }
 
 function chooseAppearance(event) {
-  const button = event.target.closest('[data-appearance] button');
+  const button = event.target.closest('[data-appearance] button, [data-appearance-shortcut] button');
   if (!button) return;
   const choice = button.dataset;
   if (Object.keys(THEMES).includes(choice.palette)) theme = choice.palette;
@@ -99,6 +102,21 @@ export function initTheme(tg) {
   else darkMedia?.addListener?.(refreshAutoScheme);
 }
 
+const modeIcons = {
+  auto: 'M3 4h18v13H3z M12 17v3m-4 0h8',
+  light: 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z',
+  dark: 'M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z',
+};
+
+export function renderModeToggle() {
+  const buttons = ['light', 'dark', 'auto'].map((key) => `
+    <button type="button" data-mode="${key}" aria-pressed="${mode === key}">
+      <svg viewBox="0 0 24 24" fill="none" width="17" height="17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${modeIcons[key]}"/></svg>
+      ${MODES[key]}
+    </button>`).join('');
+  return `<div data-appearance-shortcut role="group" aria-label="明暗模式">${buttons}</div>`;
+}
+
 export function renderThemeSettings() {
   const palettes = Object.entries(THEMES).map(([key, label]) => `
     <button type="button" data-palette="${key}" aria-pressed="${theme === key}">
@@ -113,7 +131,7 @@ export function renderThemeSettings() {
         <h2>外观</h2>
         <span class="muted" role="status" data-appearance-status>${description()}</span>
       </div>
-      <div class="theme-options" role="group" aria-label="主题">${palettes}</div>
+      <div class="theme-options theme-palettes" role="group" aria-label="主题">${palettes}</div>
       <div class="theme-options" role="group" aria-label="明暗模式">${modes}</div>
     </section>
   `;

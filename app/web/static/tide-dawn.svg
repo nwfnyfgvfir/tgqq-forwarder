@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 490 228" aria-hidden="true" preserveAspectRatio="xMaxYMax meet">
+  <defs>
+    <linearGradient id="coastTint" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop stop-color="#A0CDC1"/>
+      <stop offset="1" stop-color="#77B4AD"/>
+    </linearGradient>
+    <pattern id="skygrain" width="5.7" height="5.7" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".48" fill="#175559" opacity=".38"/>
+    </pattern>
+    <pattern id="lines" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(33)">
+      <path d="M0 0V4" stroke="#EDF7EC" stroke-width="1" opacity=".45"/>
+    </pattern>
+    <g id="beacon-bird" fill="none" stroke="#175559" stroke-width="1.4" stroke-linecap="round">
+      <path d="M-6.7 -1.8Q-2.8-2.8 0 1.7Q.9-2.1 5.7-3.4"/>
+    </g>
+    <g id="coast-waypoint">
+      <circle r="5.3" fill="#E4F0E9" stroke="#175559" stroke-width="1.4"/>
+      <circle r="2.1" fill="#B6472E"/>
+    </g>
+    <linearGradient id="horizonFade">
+      <stop stop-color="#E4F0E9"/>
+      <stop offset="1" stop-color="#E4F0E9" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#skygrain)" d="M0 0H490V228H0z" opacity=".56"/>
+  <g stroke="#175559" stroke-width=".7" opacity=".22" fill="none">
+    <path d="M48 50H490M0 105H490M0 160H490M130 0V228M192 0V228M254 0V228M316 0V228M378 0V228M440 0V228" stroke-dasharray="2 4"/>
+    <path d="M335 0C234 49 218 125 238 228M373 0C294 28 242 132 274 228M457 0C499 88 492 153 412 228"/>
+    <path d="M212 20h9m-4.5-4.5v9M436 22h8m-4-4v8M250 93h8m-4-4v8M374 49h8m-4-4v8M436 105h8m-4-4v8" stroke-width="1.4"/>
+  </g>
+  <g>
+    <circle cx="293" cy="80" r="38" fill="#f4a563"/>
+    <g stroke="#fcdfac" stroke-width="1.5" opacity=".8">
+      <path d="M260 97h66m-63 5h60m-55 5h51m-44 5h36"/>
+    </g>
+    <g fill="#fffdf2" opacity=".8">
+      <path d="M156 64q15 0 21-8 7-9 18-9 17 0 23 16h6q9-7 21 3h40l-16 2H140z"/>
+      <path d="M388 89q7-6 16-6 13 0 18 8h30l-10 2h-80z"/>
+    </g>
+    <use href="#beacon-bird" transform="translate(267 34) scale(.95)"/>
+    <use href="#beacon-bird" transform="translate(279 22) scale(.68)"/>
+    <use href="#beacon-bird" transform="translate(305 38) scale(.51)"/>
+  </g>
+  <g>
+    <path d="M0 126L105 105L125 110L164 97L190 101L225 89L242 99L263 97L298 121L319 115L350 119L384 110L397 116L434 98L470 87L490 90V151H0Z" fill="#B4D3CC"/>
+    <path d="M0 134L116 118L153 120L190 109L218 109L243 124L289 119L305 127L324 124L360 129L401 118L432 114L490 99V153H0Z" fill="#91BAB3"/>
+    <path d="M0 133H490V228H0Z" fill="url(#coastTint)"/>
+    <g stroke-linecap="round" stroke="#EDF7EC" opacity=".72">
+      <path d="M0 133H490M185 139h26m8 0h76m-102 5h70m-13 5h43m-148 4h13m-31 15h149m42-25h89m-86 7h121m-196 7h18m-84 9h19m28 12h48m-111 4h28m33 9h49m-75 12h38m-47 8h61m-23 11h67" stroke-width="1.2"/>
+    </g>
+    <g stroke="#B6472E" fill="none" stroke-width="1.5" opacity=".8">
+      <path d="M277 136h29m-37 4h39m-20 4h10m-25 5h27m-9 4h13m-31 0h10m5 8h8"/>
+    </g>
+  </g>
+  <g stroke-linejoin="round">
+    <path d="M331 154 341 79H359L370 154Z" fill="#FFF5DA" stroke="#143F45" stroke-width="1.6"/>
+    <path d="M357 80 369 154H352L351 80Z" fill="#C3D0C0"/>
+    <path d="M340 91H361L363 105H338Z M336 120H365L367 134H334Z" fill="#D75F3E"/>
+    <path d="M349 138h6v14h-6zM347 108h4v7h-4zM346 86h4v4h-4z" fill="#143F45"/>
+    <path d="M337 76H363L359 82H341Z" fill="#143F45"/>
+    <path d="M337 72v5h26v-5m-22 0v4m18-4v4" fill="none" stroke="#143F45" stroke-width="1.2"/>
+    <path d="M342 61h16v12h-16z" fill="#FFE7A7" stroke="#143F45" stroke-width="1.5"/>
+    <path d="M346 61v12m8-12v12" stroke="#143F45" stroke-width="1"/>
+    <path d="M338 61l12-9 12 9Z" fill="#143F45"/>
+    <path d="M350 52V44" stroke="#143F45" stroke-width="1.5"/>
+    <circle cx="350" cy="43" r="2" fill="#B6472E"/>
+    <path d="M372 153V137L383 129L394 137V154Z" fill="#FFF5DA"/>
+    <path d="M369 138 383 128H405L420 138Z" fill="#D75F3E"/>
+    <path d="M395 138H417V154H395Z" fill="#C3D0C0"/>
+    <path d="M381 140h5v13h-5zM400 140h5v5h-5z" fill="#143F45"/>
+    <g fill="#143F45">
+      <path d="M426 147v-25l-7 14h4l-8 11zm0-25 7 14h-4l8 11zM441 143v-33l-9 18h5l-10 15zm0-33 9 18h-5l10 15zM462 146v-50l-11 23h6l-12 19h6l-5 8zm0-50 13 24h-7l15 26h-21z"/>
+    </g>
+    <path d="M252 185 265 178 292 174 302 161 323 157 330 150 371 149 385 152 415 147 431 136 458 133 490 121V228H450L417 211 391 211 369 200 351 199 323 185Z" fill="#3A7469"/>
+    <path d="M252 185 271 179 307 179 323 185 310 168 330 150 329 176 362 197 363 172 384 153 394 187 411 176 418 149 431 136 461 141 490 127V228H450L417 211 391 211 369 200 351 199 323 185Z" fill="#143F45"/>
+    <path d="M302 161 321 157 308 179 267 179 294 174ZM377 168l10-13 5 30-25 12zm50-25 48-8-21 16-36 11z" fill="url(#lines)"/>
+    <path d="M310 194h33l18 10h-44zm62 17h10l7 4h-29zM272 187h16l-4-4h-9z" fill="#3A7469"/>
+  </g>
+  <path d="M64 207C133 218 182 178 226 187S257 212 298 214 387 211 434 126 474 49 509 37" stroke="#EDF7EC" stroke-width="3.8" fill="none" opacity=".45"/>
+  <path d="M64 207C133 218 182 178 226 187S257 212 298 214 387 211 434 126 474 49 509 37" stroke="#175559" stroke-width="1.4" stroke-dasharray="3.4 4" fill="none"/>
+  <use href="#coast-waypoint" x="226" y="187"/>
+  <use href="#coast-waypoint" x="389" y="183"/>
+  <use href="#coast-waypoint" x="456" y="87"/>
+  <g transform="translate(418 154) rotate(-7)">
+    <circle r="19" fill="#E4F0E9" stroke="#175559" stroke-width="1"/>
+    <circle r="16" stroke="#175559" stroke-dasharray="1 3" fill="none" opacity=".7"/>
+    <path d="m6-11-1 15-5-4-7-1Z" fill="#B6472E"/>
+    <path d="M-6 11-5-4 0 0 7 1Z" fill="#175559"/>
+  </g>
+  <rect width="124" height="228" fill="url(#horizonFade)"/>
+</svg>
