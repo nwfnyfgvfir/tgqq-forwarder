@@ -1,4 +1,4 @@
-import { emptyState, escapeHtml, formatDate, pageHeader, platformLabel, statusPill, updateNotice } from '../components.js?v=20261214-tide';
+import { emptyState, escapeHtml, formatDate, pageHeader, platformLabel, statusPill, updateNotice } from '../components.js?v=20261214-routes';
 
 const filters = [
   ['', '全部'],

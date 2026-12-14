@@ -1,7 +1,7 @@
-import { renderThemeSettings } from '../themes.js?v=20261214-tide';
-import { api } from '../api.js?v=20261214-tide';
-import { channelStatuses, escapeHtml, pageHeader, statusPill, updateNotice } from '../components.js?v=20261214-tide';
-import { refreshStatus, state } from '../state.js?v=20261214-tide';
+import { renderThemeSettings } from '../themes.js?v=20261214-routes';
+import { api } from '../api.js?v=20261214-routes';
+import { channelStatuses, escapeHtml, pageHeader, statusPill, updateNotice } from '../components.js?v=20261214-routes';
+import { refreshStatus, state } from '../state.js?v=20261214-routes';
 
 let loginPollTimer = null;
 let weixinBusy = false;

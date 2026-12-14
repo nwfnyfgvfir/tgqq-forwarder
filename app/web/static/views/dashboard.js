@@ -1,5 +1,5 @@
-import { channelStatuses, emptyState, statusPill, updateNotice } from '../components.js?v=20261214-tide';
-import { updateDeliveryList } from './logs.js?v=20261214-tide';
+import { channelStatuses, emptyState, statusPill, updateNotice } from '../components.js?v=20261214-routes';
+import { updateDeliveryList } from './logs.js?v=20261214-routes';
 
 export function renderDashboard() {
   return `

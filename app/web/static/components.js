@@ -1,4 +1,4 @@
-import { renderModeToggle } from './themes.js?v=20261214-tide';
+import { renderModeToggle } from './themes.js?v=20261214-routes';
 
 export function escapeHtml(value) {
   return String(value ?? '')
@@ -161,30 +161,57 @@ export function ruleTargetsOf(rule) {
 }
 
 export function ruleCard(rule) {
-  const targets = ruleTargetsOf(rule);
-  const first = targets[0];
-  const route = `${platformLabel(rule.source_platform)} ${rule.source_chat_id ?? '*'} → ${platformLabel(first.platform)} ${short(first.target_id)}`;
+  const targets = ruleTargetsOf(rule).filter((item) => item.target_id != null && item.target_id !== '');
+  const active = targets.filter((item) => item.enabled !== false);
+  const first = active[0];
   const match = rule.match_mode === 'all' ? '全部消息' : rule.match_mode === 'regex'
     ? `正则 · ${rule.text_include_regex || '—'}` : `关键词 · ${(rule.keywords || []).join('、') || '—'}`;
   const name = escapeHtml(rule.name);
   const id = escapeHtml(rule.id);
+  const priority = escapeHtml(rule.priority);
+  const source = platformLabel(rule.source_platform);
+  const chat = rule.source_chat_id ?? '*';
+  const sourceDetails = [
+    `${source} ${chat}`,
+    rule.source_account_id && `账号 ${rule.source_account_id}`,
+    rule.source_sender_id != null && `发送者 ${rule.source_sender_id}`,
+  ].filter(Boolean).join(' · ');
+  const destination = first
+    ? `${platformLabel(first.platform)} <span>${escapeHtml(first.target_id)}</span>${active.length > 1 ? `<b>+${active.length - 1}</b>` : ''}`
+    : `<em>${targets.length ? '目标全停用' : '未配置目标'}</em>`;
+  const targetDetails = targets.map((item) => {
+    const parts = [
+      `${platformLabel(item.platform)} ${item.target_type}:${item.target_id}`,
+      item.account_id && `账号 ${item.account_id}`,
+      item.guild_id && `频道 ${item.guild_id}`,
+      item.channel_id && `子频道 ${item.channel_id}`,
+    ];
+    return `<div><code>${escapeHtml(parts.filter(Boolean).join(' · '))}</code>${item.enabled === false ? '（停用）' : ''}</div>`;
+  }).join('');
   return `
     <article class="rule-card entry" data-rule-id="${id}">
-      <button type="button" class="entry-main" data-action="edit" data-id="${id}" aria-label="编辑规则：${name}">
-        <span class="entry-title"><strong>${name}</strong>${statusPill(rule.enabled ? '启用' : '停用', rule.enabled ? 'good' : 'muted')}</span>
-        <span class="entry-route"><span>${escapeHtml(route)}</span>${targets.length > 1 ? `<b>+${targets.length - 1}</b>` : ''}</span>
-        <span class="entry-note">${escapeHtml(match)}</span>
+      <button type="button" class="entry-main" data-action="edit" data-id="${id}" aria-label="编辑规则：${name}" aria-describedby="rule-route-${id} rule-match-${id} rule-status-${id}">
+        <span class="entry-title">
+          <span class="rule-name"><strong>${name}</strong><small>#${id} · P${priority}</small></span>
+          <span class="rule-status" id="rule-status-${id}">${statusPill(rule.enabled ? '启用' : '停用', rule.enabled ? 'good' : 'muted')}</span>
+        </span>
+        <span class="entry-route" id="rule-route-${id}">
+          <span>${source} <span>${escapeHtml(chat)}</span></span>
+          <i>→</i>
+          <span>${destination}</span>
+        </span>
+        <span class="entry-note" id="rule-match-${id}">${escapeHtml(match)}</span>
       </button>
       <details class="entry-more">
         <summary aria-label="${name} 的详情与操作" data-id="${id}">⋯</summary>
         <div class="entry-info">
-          <small>#${id} · P${escapeHtml(rule.priority)} · ${targets.length} 个目标</small>
-          <div class="rule-route">
-            <code>${platformLabel(rule.source_platform)} · ${escapeHtml(rule.source_account_id ?? '*')} · ${escapeHtml(rule.source_chat_id ?? '*')}</code>
-            <span>→</span>
-            ${targets.map((item) => `<code>${platformLabel(item.platform)} ${escapeHtml(item.target_type)}:${escapeHtml(item.target_id)}${item.enabled === false ? '（停用）' : ''}</code>`).join('')}
-          </div>
-          <div class="muted">${escapeHtml(match)}</div>
+          <strong>${name}</strong>
+          <small>#${id} · P${priority} · 已启用 ${active.length} / ${targets.length} 个目标</small>
+          <dl class="rule-route">
+            <dt>来源</dt><dd><code>${escapeHtml(sourceDetails)}</code></dd>
+            <dt>目标</dt><dd>${targetDetails || '未配置目标'}</dd>
+            <dt>匹配</dt><dd>${escapeHtml(match)}</dd>
+          </dl>
           <div class="card-actions">
             <button type="button" data-action="duplicate" data-id="${id}">复制</button>
             <button type="button" data-action="toggle" data-id="${id}" data-enabled="${!rule.enabled}">${rule.enabled ? '停用' : '启用'}</button>

@@ -1,6 +1,6 @@
-import { api } from '../api.js?v=20261214-tide';
-import { escapeHtml, formatDate, ruleTargetsOf, statusPill } from '../components.js?v=20261214-tide';
-import { refreshRules, refreshSubscriptions, state } from '../state.js?v=20261214-tide';
+import { api } from '../api.js?v=20261214-routes';
+import { escapeHtml, formatDate, ruleTargetsOf, statusPill } from '../components.js?v=20261214-routes';
+import { refreshRules, refreshSubscriptions, state } from '../state.js?v=20261214-routes';
 
 const DEFAULT_TEMPLATE = '━━━━━━━━━━━━━━\n📡 {subscription_name}\n🕒 {published_at}\n\n# {title}\n\n{summary}\n\n┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n🌐 译文\n{translation}\n\n🔗 {link}';
 const ui = {

@@ -1,4 +1,4 @@
-import { api } from './api.js?v=20261214-tide';
+import { api } from './api.js?v=20261214-routes';
 
 export const state = {
   route: 'dashboard',

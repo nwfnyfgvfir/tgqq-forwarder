@@ -1,19 +1,19 @@
-import { initTheme } from './themes.js?v=20261214-tide';
-import { api } from './api.js?v=20261214-tide';
-import { renderShell, updateNotice } from './components.js?v=20261214-tide';
+import { initTheme } from './themes.js?v=20261214-routes';
+import { api } from './api.js?v=20261214-routes';
+import { renderShell, updateNotice } from './components.js?v=20261214-routes';
 import {
   applyPauseStatus, bootstrapData, navigate, refreshLogs, refreshRecentLogs,
   refreshRules, refreshStatus, refreshSubscriptions, setState, state, subscribe,
-} from './state.js?v=20261214-tide';
-import { renderDashboard, updateDashboard } from './views/dashboard.js?v=20261214-tide';
-import { renderLogs, updateLogs } from './views/logs.js?v=20261214-tide';
-import { bindRules, renderRules, updateRules } from './views/rules.js?v=20261214-tide';
-import { bindRuleStudio, renderRuleStudio } from './views/rule-studio.js?v=20261214-tide';
-import { bindSystem, focusSystemPlatform, renderSystem, updateSystem } from './views/system.js?v=20261214-tide';
+} from './state.js?v=20261214-routes';
+import { renderDashboard, updateDashboard } from './views/dashboard.js?v=20261214-routes';
+import { renderLogs, updateLogs } from './views/logs.js?v=20261214-routes';
+import { bindRules, renderRules, updateRules } from './views/rules.js?v=20261214-routes';
+import { bindRuleStudio, handleStudioBack, renderRuleStudio } from './views/rule-studio.js?v=20261214-routes';
+import { bindSystem, focusSystemPlatform, renderSystem, updateSystem } from './views/system.js?v=20261214-routes';
 import {
   bindSubscriptions, canRefreshSubscriptions, handleSubscriptionBack,
   renderSubscriptions, reportSubscriptionRuleResult, updateSubscriptions,
-} from './views/subscriptions.js?v=20261214-tide';
+} from './views/subscriptions.js?v=20261214-routes';
 
 const tg = window.Telegram?.WebApp;
 const root = document.querySelector('#app');
@@ -63,6 +63,7 @@ function returnFromStudio(saved, notice) {
 function goBack() {
   if (state.loading) return;
   if (state.route === 'subscriptions' && handleSubscriptionBack(root)) return;
+  if (state.route === 'studio' && handleStudioBack(root)) return;
   if (state.route === 'studio') leaveStudio(() => returnFromStudio());
   else navigate('dashboard');
 }
