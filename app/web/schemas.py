@@ -167,6 +167,7 @@ class WeixinContactResponse(BaseModel):
 
 
 class StatusResponse(BaseModel):
+    build_version: str | None = None
     telegram_connected: bool
     telegram_accounts: list[TelegramAccountStatusResponse] = Field(default_factory=list)
     qq_status: str

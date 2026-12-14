@@ -17,7 +17,12 @@ export function renderSystem(state) {
   const status = state.status || {};
   const user = state.me?.user;
   return `
-    ${pageHeader('SYSTEM NODE', '系统与部署', '管理运行状态、完整备份与还原。')}
+    ${pageHeader('SYSTEM NODE', '系统与部署', '管理运行状态、完整备份与还原。', `
+      <div class="system-about" role="group" aria-label="关于 TGQQ Forwarder">
+        <span>TGQQ Forwarder <strong id="build-version"></strong></span>
+        <a href="https://github.com/nwfnyfgvfir/tgqq-forwarder" target="_blank" rel="noopener noreferrer"
+           title="nwfnyfgvfir/tgqq-forwarder">GitHub 源码 <span aria-hidden="true">↗</span></a>
+      </div>`)}
     <p id="system-status-error" class="action-notice" role="status"></p>
     ${renderThemeSettings()}
     <section class="two-column" aria-label="通道详情">
@@ -155,6 +160,7 @@ function updateChannels(root, status) {
 
 export function updateSystem(root, current) {
   const status = current.status || {};
+  root.querySelector('#build-version').textContent = current.status ? status.build_version || '版本未标注' : '版本未知';
   root.querySelector('#mini-app-status').innerHTML = statusPill(status.mini_app_enabled ? '已启用' : '未启用', status.mini_app_enabled ? 'good' : 'warning');
   root.querySelector('#mini-app-url').textContent = status.mini_app_public_url || '未配置';
   root.querySelector('#system-status-dump').textContent = JSON.stringify(status, null, 2);

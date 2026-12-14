@@ -96,6 +96,14 @@ class NoCacheStaticFiles(StaticFiles):
         return response
 
 
+def _read_build_version(path: Path) -> str | None:
+    try:
+        version = path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return None
+    return version if re.fullmatch(r"v[0-9][\w.+-]{0,126}", version) else None
+
+
 def create_mini_app(
     *,
     settings: Settings,
@@ -110,6 +118,7 @@ def create_mini_app(
     restart_callback: Callable | None = None,
 ) -> FastAPI:
     app = FastAPI(title="TGQQ Forwarder Mini App", docs_url=None, redoc_url=None)
+    build_version = _read_build_version(Path(__file__).with_name("BUILD_VERSION"))
     if settings.mini_app_allowed_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -172,6 +181,7 @@ def create_mini_app(
         total_rules, enabled_rules, total_logs = await service.counts()
         queue_status = queue_status_getter()
         return StatusResponse(
+            build_version=build_version,
             telegram_connected=bool(manager and manager.is_any_connected()),
             telegram_accounts=[
                 TelegramAccountStatusResponse.from_status(item) for item in account_statuses

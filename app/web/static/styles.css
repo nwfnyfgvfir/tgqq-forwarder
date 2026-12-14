@@ -271,6 +271,9 @@ button[aria-pressed="true"] { border-color: var(--accent); background: rgba(52, 
 .kv { display: grid; grid-template-columns: 120px 1fr; gap: .65rem; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; word-break: break-all; }
+.system-about { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .9rem; color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.system-about strong { color: var(--ink); font-weight: 600; }
+.system-about a { display: inline-flex; align-items: center; gap: .25em; min-height: 44px; text-underline-offset: .2em; }
 .deploy-list { color: var(--muted); display: grid; gap: .6rem; }
 
 /* 微信扫码登录：二维码固定尺寸，避免刷新时布局跳动。 */
