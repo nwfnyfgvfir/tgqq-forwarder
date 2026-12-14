@@ -1,26 +1,111 @@
-name: Build and publish Docker image
+name: Publish version
 
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag, for example v0.9.2'
+        required: true
+        type: string
+      commit_sha:
+        description: 'Optional: a commit on main; blank uses main at dispatch'
+        required: false
+        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: docker-version-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.target.outputs.commit }}
+      version: ${{ steps.target.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve release target
+        id: target
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          snapshot="$(git rev-parse 'HEAD^{commit}')"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+              echo 'Run this workflow from main.' >&2
+              exit 1
+            fi
+            version="$REQUESTED_VERSION"
+            if [[ ! "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo 'Use a stable version tag such as v0.9.2.' >&2
+              exit 1
+            fi
+            candidate="${REQUESTED_SHA:-$snapshot}"
+            if [[ ! "$candidate" =~ ^[0-9a-fA-F]{7,40}$ ]] ||
+               ! commit="$(git rev-parse --verify --end-of-options "${candidate}^{commit}")" ||
+               ! git merge-base --is-ancestor "$commit" "$snapshot"; then
+              echo 'Enter an unambiguous commit SHA from main, or leave it blank.' >&2
+              exit 1
+            fi
+            if git show-ref --verify --quiet "refs/tags/$version"; then
+              echo 'This version tag already exists. Choose a new version.' >&2
+              exit 1
+            fi
+          else
+            version="$GITHUB_REF_NAME"
+            commit="$snapshot"
+          fi
+          printf 'commit=%s\nversion=%s\n' "$commit" "$version" >> "$GITHUB_OUTPUT"
+
   checks:
+    needs: plan
     uses: ./.github/workflows/checks.yml
+    with:
+      checkout_ref: ${{ needs.plan.outputs.commit }}
+
+  create-tag:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [plan, checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create version tag without overwriting
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/$VERSION" -f "sha=$COMMIT" --jq '.ref'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --jq '.object.sha')" = "$COMMIT"
 
   docker:
-    needs: checks
+    needs: [plan, checks, create-tag]
+    # A manual run must build here: a tag created with GITHUB_TOKEN does not start another workflow.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.checks.result == 'success' && (github.event_name == 'push' || needs['create-tag'].result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Checkout
+      - name: Checkout tested commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -38,7 +123,7 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=ref,event=tag
+            type=raw,value=${{ needs.plan.outputs.version }}
             type=raw,value=latest
 
       - name: Build and push

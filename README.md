@@ -1017,7 +1017,12 @@ channel | 123456789 | msg_xxx | 频道 123456789
 .github/workflows/checks.yml
 ```
 
-PR 和 `v*` 标签都会运行 Ruff 与 pytest。标签检查通过后，工作流将镜像推送到 GitHub Container Registry。
+PR 会运行 Ruff 与 pytest。发布工作流支持两种入口：
+
+- **从网页发布**：打开 GitHub **Actions → Publish version → Run workflow**，选 `main`，填版本号（如 `v0.9.2`）。`commit_sha` 可以留空，默认使用点击运行时锁定的 `main` 提交；也可以填 `main` 上可唯一解析的提交 SHA。测试通过后才创建新 tag，已有 tag 不会被覆盖，然后在同一次运行中构建镜像。
+- **从终端发布**：推送 `v*` 标签。工作流测试标签指向的提交，检查通过才发布镜像。
+
+普通的 `main` 推送不会发布。两种入口都将镜像推送到 GitHub Container Registry（同时更新版本标签和 `latest`），不会部署到 VPS。
 
 ```text
 ghcr.io/<owner>/<repo>:<tag>
@@ -1031,7 +1036,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-GitHub Actions 使用仓库内置的 `GITHUB_TOKEN`，并已声明 `packages: write` 权限。
+GitHub Actions 使用仓库内置的 `GITHUB_TOKEN`，不需要长期 Token。写入权限仅给创建 tag（`contents: write`）和推送镜像（`packages: write`）的各自步骤所在任务。测试失败不会创建 tag；若 tag 已创建但镜像构建失败，在原运行选择重跑失败任务，不要重复创建标签。
 
 ## 常见故障排查
 
