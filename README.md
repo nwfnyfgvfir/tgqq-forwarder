@@ -1017,12 +1017,13 @@ channel | 123456789 | msg_xxx | 频道 123456789
 .github/workflows/checks.yml
 ```
 
-PR 会运行 Ruff 与 pytest。发布工作流支持两种入口：
+PR 会运行 Ruff 与 pytest。发布工作流支持以下入口：
 
 - **从网页发布**：打开 GitHub **Actions → Publish version → Run workflow**，选 `main`，填版本号（如 `v0.9.2`）。`commit_sha` 可以留空，默认使用点击运行时锁定的 `main` 提交；也可以填 `main` 上可唯一解析的提交 SHA。测试通过后才创建新 tag，已有 tag 不会被覆盖，然后在同一次运行中构建镜像。
 - **从终端发布**：推送 `v*` 标签。工作流测试标签指向的提交，检查通过才发布镜像。
+- **提交明确版本请求**：经维护者批准后，单独向 `main` 提交一个新文件 `.github/release-requests/<version>.json`，写入匹配文件名的 `version` 和提交之前已在 `main` 上的完整 `commit_sha`。该提交不能修改其他文件。工作流检查并测试指定提交，无误后创建 tag 并在同一次运行中构建镜像。
 
-普通的 `main` 推送不会发布。两种入口都将镜像推送到 GitHub Container Registry（同时更新版本标签和 `latest`），不会部署到 VPS。
+普通的 `main` 推送不会发布。这些入口都将镜像推送到 GitHub Container Registry（同时更新版本标签和 `latest`），不会部署到 VPS。
 
 ```text
 ghcr.io/<owner>/<repo>:<tag>
