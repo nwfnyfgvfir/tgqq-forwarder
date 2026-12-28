@@ -289,12 +289,12 @@ class ForwardRuleService:
 
     @staticmethod
     def _target_key(target: ForwardTarget) -> tuple[str, str, str, str]:
-        # account_id 只对 Telegram 目标有意义（同一会话可由不同账号发送）。
+        # 同一会话可由不同账号发送。
         return (
             target.platform or "qq",
             target.target_type,
             target.target_id,
-            (target.account_id or "") if target.platform == Platform.TELEGRAM.value else "",
+            target.account_id or "",
         )
 
     @classmethod
@@ -341,8 +341,6 @@ class ForwardRuleService:
                 account_id = (item.account_id or "").strip() or None
                 if is_telegram and target_type != TELEGRAM_TARGET_CHAT:
                     # Bot API 只有一份 token，没有账号维度。
-                    account_id = None
-                if not is_telegram:
                     account_id = None
                 key = (platform, target_type, target_id, account_id or "")
                 if key in seen:

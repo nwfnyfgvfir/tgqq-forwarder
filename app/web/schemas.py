@@ -4,7 +4,7 @@ import base64
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
 from app.platforms import (
     SOURCE_PLATFORMS,
@@ -14,6 +14,7 @@ from app.platforms import (
     Platform,
 )
 from app.qq_official.client import QQTargetInfo
+from app.qq_official.config import QQBotOptions
 from app.rules.keywords import (
     keywords_from_text_include_regex,
     keywords_to_text_include_regex,
@@ -49,6 +50,13 @@ class MeResponse(BaseModel):
     auth_date: int
 
 
+class TelegramLoginRequest(BaseModel, extra="forbid"):
+    create: bool = False
+    action: Literal["send", "resend", "code", "password", "cancel"]
+    value: SecretStr = SecretStr("")
+    attempt_id: str | None = Field(default=None, max_length=64)
+
+
 class TelegramAccountStatusResponse(BaseModel):
     id: str
     enabled: bool
@@ -59,6 +67,8 @@ class TelegramAccountStatusResponse(BaseModel):
     phone: str | None = None
     session_path: str
     last_error: str | None = None
+    login_required: bool = False
+    waiting_for_others: bool = False
 
     @classmethod
     def from_status(cls, status: TelegramAccountStatus) -> TelegramAccountStatusResponse:
@@ -69,9 +79,11 @@ class TelegramAccountStatusResponse(BaseModel):
             authorized=status.authorized,
             user_id=status.user_id,
             username=status.username,
-            phone=status.phone,
+            phone=f"•••• {status.phone[-4:]}" if status.phone else None,
             session_path=status.session_path,
             last_error=status.last_error,
+            login_required=status.login_required,
+            waiting_for_others=status.waiting_for_others,
         )
 
 
@@ -146,6 +158,10 @@ class WeixinStatusResponse(BaseModel):
         )
 
 
+class ChannelEnabledRequest(BaseModel, strict=True, extra="forbid"):
+    enabled: bool
+
+
 class WeixinContactResponse(BaseModel):
     user_id: str
     name: str | None = None
@@ -166,11 +182,22 @@ class WeixinContactResponse(BaseModel):
         )
 
 
+class QQAccountResponse(BaseModel):
+    account_id: str
+    config: QQBotOptions
+    secret_configured: bool
+    status: str
+
+
 class StatusResponse(BaseModel):
+    qq_accounts: list[QQAccountResponse] = Field(default_factory=list)
+    weixin_accounts: list[WeixinStatusResponse] = Field(default_factory=list)
     telegram_connected: bool
     telegram_accounts: list[TelegramAccountStatusResponse] = Field(default_factory=list)
     qq_status: str
     qq_enabled: bool = True
+    qq_config: QQBotOptions
+    qq_secret_configured: bool
     telegram_enabled: bool = True
     weixin: WeixinStatusResponse | None = None
     forwarding_paused: bool
@@ -228,8 +255,8 @@ class RuleTargetInput(BaseModel):
     target_id: str = Field(min_length=1, max_length=128)
     guild_id: str | None = None
     channel_id: str | None = None
-    # 仅 Telegram 目标使用：用哪个 Telethon 账号发送（空 = 默认账号）
-    account_id: str | None = None
+    # 发送账号，留空使用该平台的默认账号。
+    account_id: str | None = Field(default=None, max_length=64)
     enabled: bool = True
 
     @field_validator("target_id")
@@ -274,7 +301,6 @@ class RuleTargetInput(BaseModel):
             self.target_type = WEIXIN_FRIEND_TARGET_TYPE
             self.guild_id = None
             self.channel_id = None
-            self.account_id = None
         elif self.platform == Platform.TELEGRAM.value:
             if self.target_type not in TELEGRAM_TARGET_TYPES:
                 self.target_type = TELEGRAM_TARGET_CHAT
@@ -283,8 +309,6 @@ class RuleTargetInput(BaseModel):
             if self.target_type != TELEGRAM_TARGET_CHAT:
                 # Bot API 只有一份 token，没有账号维度。
                 self.account_id = None
-        else:
-            self.account_id = None
         return self
 
     def to_target(self, rule_id: int = 0) -> ForwardTarget:

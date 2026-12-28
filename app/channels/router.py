@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import botpy.errors
 
+from app.channels.accounts import ChannelAccounts
 from app.config import Settings
 from app.platforms import Platform
 from app.qq_official.models import QQOutboundMessage
@@ -52,9 +53,11 @@ class DeliveryRouter:
         qq_sender: QQOfficialSender,
         weixin_service: WeixinService | None = None,
         telegram_delivery: TelegramDelivery | None = None,
+        channels: ChannelAccounts | None = None,
     ) -> None:
         self.settings = settings
         self.qq_sender = qq_sender
+        self.channels = channels
         self.weixin_service = weixin_service
         self.telegram_delivery = telegram_delivery
         self.qq_moderator = AIContentModerator(settings)
@@ -65,7 +68,9 @@ class DeliveryRouter:
     @property
     def target_platforms(self) -> list[str]:
         platforms = [Platform.QQ.value]
-        if self.weixin_service is not None and self.weixin_service.enabled:
+        if (self.weixin_service is not None and self.weixin_service.enabled) or (
+            self.channels and any(s.enabled for s in self.channels.weixin.values())
+        ):
             platforms.append(Platform.WEIXIN.value)
         if self.telegram_delivery is not None and self.telegram_delivery.enabled:
             platforms.append(Platform.TELEGRAM.value)
@@ -87,11 +92,25 @@ class DeliveryRouter:
             await self._deliver_weixin(rule, resolved, message, text, weixin_pending)
             return DeliveryResult()
         if platform == Platform.QQ.value:
+            sender = self._qq_sender(resolved)
+            config = self.settings if sender is self.qq_sender else sender.settings
+            if not config.qq_enabled:
+                raise DeliveryError("QQ 机器人未启用")
+            if self.settings.mini_app_enabled and not config.qq_configured:
+                raise DeliveryError("请先在管理台配置 QQ 机器人")
             return await self._deliver_qq(rule, resolved, message, text)
         if platform == Platform.TELEGRAM.value:
             await self._deliver_telegram(rule, resolved, message, text)
             return DeliveryResult()
         raise DeliveryError(f"不支持的目标平台：{platform}")
+
+    def _qq_sender(self, target: ForwardTarget) -> QQOfficialSender:
+        name = getattr(target, "account_id", None)
+        if not name or name == "default":
+            return self.qq_sender
+        if self.channels and name in self.channels.qq:
+            return self.channels.qq[name]
+        raise DeliveryError("指定的 QQ 机器人不存在")
 
     async def _deliver_qq(
         self,
@@ -138,7 +157,7 @@ class DeliveryRouter:
         )
         try:
             await self._call(
-                self.qq_sender.send(outbound), self.settings.qq_send_timeout_seconds, "QQ"
+                self._qq_sender(target).send(outbound), self.settings.qq_send_timeout_seconds, "QQ"
             )
             return DeliveryResult(note=decision.reason)
         except botpy.errors.ServerError as error:
@@ -159,7 +178,9 @@ class DeliveryRouter:
         )
         try:
             await self._call(
-                self.qq_sender.send(notification), self.settings.qq_send_timeout_seconds, "QQ"
+                self._qq_sender(target).send(notification),
+                self.settings.qq_send_timeout_seconds,
+                "QQ",
             )
         except Exception as error:
             raise DeliveryError(f"{reason}；原文已拦截，但 QQ 提醒发送失败") from error
@@ -174,6 +195,9 @@ class DeliveryRouter:
         pending_hooks: WeixinPendingHooks | None,
     ) -> None:
         service = self.weixin_service
+        name = getattr(target, "account_id", None)
+        if name and name != self.settings.weixin_account_id:
+            service = self.channels.weixin.get(name) if self.channels else None
         if service is None or not service.enabled:
             raise DeliveryError("微信通道未启用，无法投递到微信")
         target_user_id = (target.target_id or "").strip()

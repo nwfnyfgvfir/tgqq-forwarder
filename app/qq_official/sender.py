@@ -24,6 +24,7 @@ from app.qq_official.client import (
     QQTargetInfo,
     ensure_group_message_create_parser,
 )
+from app.qq_official.config import QQBotConfig
 from app.qq_official.markdown_media import (
     IMAGE_SUFFIXES,
     MarkdownImageUploader,
@@ -99,6 +100,13 @@ class QQOfficialSender:
         on_message: MessageCallback | None = None,
     ) -> None:
         self.settings = settings
+        self._on_message = on_message
+        self._channel_change = asyncio.Lock()
+        self._active_sends = 0
+        self._init_client()
+
+    def _init_client(self) -> None:
+        settings = self.settings
         intents = botpy.Intents(
             public_messages=settings.qq_enable_group_c2c,
             public_guild_messages=True,
@@ -115,7 +123,7 @@ class QQOfficialSender:
             intents=intents,
             bot_log=False,
             timeout=20,
-            on_message=on_message,
+            on_message=self._on_message,
             attachment_downloader=self.media,
         )
         self._task: asyncio.Task | None = None
@@ -169,7 +177,7 @@ class QQOfficialSender:
             return True
 
     def list_cached_targets(self) -> list[QQTargetInfo]:
-        return self.client.list_cached_targets()
+        return self.client.list_cached_targets() if self.settings.qq_enabled else []
 
     @property
     def status(self) -> str:
@@ -178,12 +186,14 @@ class QQOfficialSender:
         if self._task.cancelled():
             return "stopped"
         if self._task.done():
-            if exc := self._task.exception():
-                return f"failed: {exc}"
+            if self._task.exception():
+                return "failed"
             return "stopped"
         return "running"
 
     async def start(self) -> None:
+        if self.client.is_closed():
+            self._init_client()
         if self._task is not None:
             return
         self._task = asyncio.create_task(self._run(), name="qq-official-websocket")
@@ -213,7 +223,34 @@ class QQOfficialSender:
         await self.media.aclose()
         await self.markdown_images.aclose()
 
+    async def set_enabled(self, enabled: bool) -> bool:
+        """Persist only the intended switch change and restart just the QQ client."""
+        async with self._channel_change:
+            if enabled == self.settings.qq_enabled:
+                return True
+            if self._active_sends:
+                return False
+            config = QQBotConfig.model_validate(self.settings)
+            config.qq_enabled = enabled
+            await asyncio.to_thread(config.save, self.settings.data_dir)
+            self.settings.qq_enabled = enabled
+            if enabled:
+                await self.start()
+            else:
+                await self.stop()
+            return True
+
     async def send(self, outbound: QQOutboundMessage) -> Any:
+        async with self._channel_change:
+            if not self.settings.qq_enabled:
+                raise RuntimeError("QQ 机器人未启用")
+            self._active_sends += 1
+        try:
+            return await self._send(outbound)
+        finally:
+            self._active_sends -= 1
+
+    async def _send(self, outbound: QQOutboundMessage) -> Any:
         target_type = QQTargetType(str(outbound.target_type))
         text = self._truncate_text(outbound.text)
         media_paths = outbound.media_paths or ([outbound.media_path] if outbound.media_path else [])

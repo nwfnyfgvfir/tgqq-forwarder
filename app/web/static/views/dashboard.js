@@ -1,5 +1,8 @@
+import { actionIcon, iconButton, platformIcon } from '../components.js?v=20261214-tide';
 import { channelStatuses, emptyState, statusPill, updateNotice } from '../components.js?v=20261214-tide';
 import { updateDeliveryList } from './logs.js?v=20261214-tide';
+import { renderThemePicker } from '../themes.js?v=20261214-tide';
+import { messageRelay } from './message-relay.js';
 
 export function renderDashboard() {
   return `
@@ -9,29 +12,33 @@ export function renderDashboard() {
           <h1>转发总览</h1>
           <span id="forwarding-state"></span>
         </div>
-        <button type="button" class="mobile-system-entry" data-route="system">系统</button>
         <div class="header-actions">
-          <button type="button" class="warning" data-action="pause" disabled>暂停转发</button>
-          <button type="button" class="primary" data-route="studio">新建规则</button>
+          ${renderThemePicker()}
+          ${iconButton('pause', '暂停转发', 'data-action="pause" disabled')}
+          ${iconButton('add', '新建规则', 'data-route="studio"')}
         </div>
       </header>
       <p id="dashboard-rule-notice" class="action-notice" role="status"></p>
       <p id="pause-notice" class="action-notice" role="status"></p>
       <p id="dashboard-status-error" class="action-notice" role="status"></p>
+      <button type="button" id="telegram-login-entry" data-route="system" data-platform="telegram" hidden>
+        <span></span><strong>去登录 <span aria-hidden="true">→</span></strong>
+      </button>
       <section class="panel dashboard-strip" aria-label="通道、队列与规则">
         <div class="dashboard-chart">
+          ${messageRelay}
           <div class="chart-total"><span>累计转发日志</span><strong id="dashboard-total"></strong></div>
           <button type="button" class="dashboard-rules" data-route="rules">
             <span>已启用规则</span>
-            <strong id="dashboard-rule-count"></strong>
+            <strong id="dashboard-rule-count"><b></b><small></small></strong>
             <span>查看规则 <span aria-hidden="true">→</span></span>
           </button>
-          <div class="dashboard-queue"><span>待处理消息</span><strong id="dashboard-queue-size"></strong></div>
+          <div class="dashboard-queue"><span>待处理消息</span><strong id="dashboard-queue-size"><b></b><small></small></strong></div>
         </div>
         <div id="dashboard-signals" role="group" aria-label="通道状态">
           ${Object.keys(channelStatuses()).map((platform) => `
             <button type="button" class="stat-tile" data-route="system" data-platform="${platform}">
-              <span></span><strong></strong><em></em>
+              ${platformIcon(platform)}<span></span><strong></strong><em></em>
             </button>`).join('')}
         </div>
       </section>
@@ -41,7 +48,7 @@ export function renderDashboard() {
             <h2 id="dashboard-recent-title">最近转发</h2>
             <button type="button" id="dashboard-log-count" data-route="logs" data-status="failed" hidden></button>
           </div>
-          <button type="button" data-route="logs" data-status="">查看全部日志</button>
+          ${iconButton('arrow', '查看全部日志', 'data-route="logs" data-status=""')}
         </div>
         <p id="dashboard-logs-error" class="action-notice" role="status"></p>
         <div id="dashboard-recent-logs" class="delivery-list"></div>
@@ -51,6 +58,10 @@ export function renderDashboard() {
 }
 
 function updateChannels(root, status) {
+  const entry = root.querySelector('#telegram-login-entry');
+  const pending = status?.telegram_accounts?.filter((item) => item.login_required) || [];
+  entry.hidden = !pending.length;
+  entry.querySelector('span').textContent = `有 ${pending.length} 个 Telegram 账号待登录`;
   // Never replace a focused channel button on the 15 s poll.
   const channels = channelStatuses(status);
   for (const button of root.querySelectorAll('#dashboard-signals [data-platform]')) {
@@ -63,16 +74,23 @@ function updateChannels(root, status) {
   }
 }
 
+function updateRatio(element, current, total) {
+  element.querySelector('b').textContent = current ?? '—';
+  element.querySelector('small').textContent = total == null ? '' : ` / ${total}`;
+}
+
 export function updateDashboard(root, current, patch) {
   const status = current.status;
   if (!patch || 'status' in patch || 'pauseBusy' in patch || 'statusError' in patch) {
     const paused = status?.forwarding_paused;
+    root.querySelector('.message-relay').classList.toggle('is-running', Boolean(status) && !paused);
     const label = !status ? '状态未知' : paused ? '已暂停' : '运行中';
     root.querySelector('#forwarding-state').innerHTML = statusPill(label, !status ? 'muted' : paused ? 'warning' : 'good');
     const button = root.querySelector('[data-action="pause"]');
     button.disabled = !status || current.pauseBusy;
-    button.className = paused ? 'primary' : 'warning';
-    button.textContent = current.pauseBusy ? '正在提交…' : paused ? '恢复转发' : '暂停转发';
+    button.title = current.pauseBusy ? '正在提交…' : paused ? '恢复转发' : '暂停转发';
+    button.setAttribute('aria-label', button.title);
+    button.innerHTML = actionIcon(paused ? 'play' : 'pause');
     const error = current.statusError;
     updateNotice(root.querySelector('#dashboard-status-error'), error && { text: `状态读取失败：${error.message}`, error: true });
   }
@@ -81,13 +99,11 @@ export function updateDashboard(root, current, patch) {
   }
   if (!patch || 'status' in patch) {
     updateChannels(root, status);
-    root.querySelector('#dashboard-total').textContent = status?.total_logs?.toLocaleString('zh-CN') ?? '—';
-    root.querySelector('#dashboard-rule-count').textContent = status
-      ? `${status.enabled_rules} / ${status.total_rules}`
-      : '暂不可用';
-    root.querySelector('#dashboard-queue-size').textContent = status
-      ? `${status.queue_size} / ${status.queue_max_size}`
-      : '—';
+    const total = root.querySelector('#dashboard-total');
+    total.textContent = status?.total_logs?.toLocaleString('zh-CN') ?? '—';
+    total.classList.toggle('long-total', total.textContent.length > 7);
+    updateRatio(root.querySelector('#dashboard-rule-count'), status?.enabled_rules, status?.total_rules);
+    updateRatio(root.querySelector('#dashboard-queue-size'), status?.queue_size, status?.queue_max_size);
   }
   if (!patch || 'recentLogs' in patch) {
     const logs = current.recentLogs;

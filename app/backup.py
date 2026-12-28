@@ -21,10 +21,26 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from sqlalchemy.engine import make_url
 
-from app.config import RESTORED_SETTINGS_FILENAME, Settings
+from app.config import (
+    RESTORED_SETTINGS_FILENAME,
+    WEB_TELEGRAM_FILENAME,
+    WEIXIN_CONFIG_FILENAME,
+    Settings,
+)
+from app.panel_settings import PANEL_FILENAME
+from app.qq_official.config import QQ_CONFIG_FILENAME
+from app.storage.private_json import write_private_json as _json_write
 
 FORMAT = "tgqq-full-backup"
 CONTROL_DIR = ".backup"
+_CONFIG_FILES = {
+    PANEL_FILENAME,
+    RESTORED_SETTINGS_FILENAME,
+    QQ_CONFIG_FILENAME,
+    WEIXIN_CONFIG_FILENAME,
+    WEB_TELEGRAM_FILENAME,
+}
+_RESERVED_NAMES = _CONFIG_FILES | {CONTROL_DIR}
 _ID = re.compile(r"[a-f0-9]{32}")
 _SQLITE_HEADER = b"SQLite format 3\0"
 logger = logging.getLogger(__name__)
@@ -80,20 +96,6 @@ class DataDirectoryLock:
 
     def __exit__(self, *_args):
         self.release()
-
-
-def _json_write(path: Path, value: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
-    try:
-        with temporary.open("x", encoding="utf-8") as output:
-            os.chmod(temporary, 0o600)
-            json.dump(value, output, ensure_ascii=False)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def _is_link(path: Path) -> bool:
@@ -202,7 +204,8 @@ class FullBackupService:
             current_path = Path(current)
             if source == self.root and current_path == source:
                 folders[:] = [name for name in folders if name.casefold() != CONTROL_DIR]
-                files = [name for name in files if name.casefold() != RESTORED_SETTINGS_FILENAME]
+                # Effective settings, including QQ overrides, are already in config.json.
+                files = [name for name in files if name.casefold() not in _CONFIG_FILES]
             for name in folders:
                 if _is_link(current_path / name):
                     raise BackupError("数据目录不能包含符号链接或目录联接")
@@ -441,10 +444,8 @@ class FullBackupService:
                         name in {"config.json", "environment.env"} or relative.parts[0] == "data"
                     ):
                         raise BackupError("备份包含未允许的文件")
-                    if (
-                        (len(relative.parts) > 1 and relative.parts[1].casefold() == CONTROL_DIR)
-                        or name.casefold() == "data/" + RESTORED_SETTINGS_FILENAME
-                        or name == "data"
+                    if name == "data" or (
+                        len(relative.parts) > 1 and relative.parts[1].casefold() in _RESERVED_NAMES
                     ):
                         raise BackupError("备份不能覆盖备份控制文件")
                     if not isinstance(meta, dict) or set(meta) != {"size", "sha256"}:
@@ -462,10 +463,8 @@ class FullBackupService:
                     raise BackupError("备份目录数量超过上限", 413)
                 for name in directories:
                     relative = _safe_name(name)
-                    if (
-                        relative.parts[0] != "data"
-                        or (len(relative.parts) > 1 and relative.parts[1].casefold() == CONTROL_DIR)
-                        or name.casefold() == "data/" + RESTORED_SETTINGS_FILENAME
+                    if relative.parts[0] != "data" or (
+                        len(relative.parts) > 1 and relative.parts[1].casefold() in _RESERVED_NAMES
                     ):
                         raise BackupError("备份包含不安全的目录")
                 file_keys = {name.casefold() for name in files}

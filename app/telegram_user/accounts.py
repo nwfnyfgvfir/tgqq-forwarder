@@ -1,16 +1,24 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from app.config import Settings, TelegramAccountConfig
+from app.config import WEB_TELEGRAM_FILENAME, Settings, TelegramAccountConfig, check_new_account_id
 from app.rules.models import TelegramForwardMessage
+from app.storage.private_json import write_private_json
 from app.telegram_outbound.registry import SentMessageRegistry
-from app.telegram_user.client import MessageCallback, TelegramSourceCheck, TelegramUserListener
+from app.telegram_user.client import (
+    MessageCallback,
+    TelegramLoginRequired,
+    TelegramSourceCheck,
+    TelegramUserListener,
+)
 from app.telegram_user.dialog_cache import TelegramDialogInfo
+from app.telegram_user.web_login import LoginError, LoginResult, TelegramWebLogin
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +36,8 @@ class TelegramAccountStatus:
     phone: str | None
     session_path: str
     last_error: str | None = None
+    login_required: bool = False
+    waiting_for_others: bool = False
 
 
 class TelegramAccountManager:
@@ -56,6 +66,9 @@ class TelegramAccountManager:
             else reconnect_delay_seconds
         )
         self._listeners: dict[str, TelegramUserListener] = {}
+        self._logins: dict[str, TelegramWebLogin] = {}
+        self._waiting_for_all = False
+        self._listeners_changed = asyncio.Event()
         self._watch_tasks: dict[str, asyncio.Task] = {}
         self._last_errors: dict[str, str | None] = {}
         self._stopping = asyncio.Event()
@@ -70,6 +83,8 @@ class TelegramAccountManager:
         return list(self._listeners.values())
 
     def get(self, account_id: str | None = None) -> TelegramUserListener | None:
+        if self._waiting_for_all:
+            return None
         if account_id:
             return self._listeners.get(account_id)
         if len(self._listeners) == 1:
@@ -80,7 +95,9 @@ class TelegramAccountManager:
         return next(iter(self._listeners.values()), None)
 
     def is_any_connected(self) -> bool:
-        return any(listener.is_connected for listener in self._listeners.values())
+        return not self._waiting_for_all and any(
+            listener.is_connected for listener in self._listeners.values()
+        )
 
     def list_status(self) -> list[TelegramAccountStatus]:
         statuses: list[TelegramAccountStatus] = []
@@ -97,6 +114,8 @@ class TelegramAccountManager:
                     phone=account.phone,
                     session_path=str(account.session_path),
                     last_error=self._last_errors.get(account.id),
+                    login_required=account.id in self._logins,
+                    waiting_for_others=bool(listener and self._waiting_for_all),
                 )
             )
         return statuses
@@ -107,8 +126,14 @@ class TelegramAccountManager:
         self._stopping.clear()
         accounts = [account for account in self.settings.telegram_accounts if account.enabled]
         if not accounts:
+            if self.settings.mini_app_enabled:
+                self._started = True
+                return
             raise RuntimeError("No enabled Telegram accounts configured")
 
+        self._waiting_for_all = bool(
+            self.settings.mini_app_enabled and self.settings.telegram_require_all_accounts
+        )
         errors: list[str] = []
         for account in accounts:
             try:
@@ -123,10 +148,11 @@ class TelegramAccountManager:
                         "Failed to start required Telegram accounts: " + "; ".join(errors)
                     ) from exc
 
-        if not self._listeners:
+        if not self._listeners and not self._logins:
             raise RuntimeError(
                 "No Telegram accounts started successfully: " + ("; ".join(errors) or "unknown")
             )
+        self._resume_if_ready()
         if errors:
             logger.warning(
                 "Started with partial Telegram accounts. Failures: %s",
@@ -141,6 +167,10 @@ class TelegramAccountManager:
 
     async def stop_receiving(self, *, deadline: float | None = None) -> None:
         self._stopping.set()
+        self._listeners_changed.set()
+        for login in list(self._logins.values()):
+            await login.close()
+        self._logins.clear()
         if deadline is None:
             loop = asyncio.get_running_loop()
             deadline = loop.time() + self.settings.forward_drain_timeout_seconds
@@ -179,21 +209,22 @@ class TelegramAccountManager:
     async def wait_any_disconnected(self) -> None:
         """Block until any started account disconnects while reconnect is disabled."""
         while not self._stopping.is_set():
-            if not self._listeners:
-                await asyncio.sleep(0.2)
-                continue
+            self._listeners_changed.clear()
+            changed = asyncio.create_task(self._listeners_changed.wait())
             wait_tasks = [
                 asyncio.create_task(listener.wait_disconnected(), name=f"tg-disc-{account_id}")
                 for account_id, listener in self._listeners.items()
             ]
-            done, pending = await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in pending:
-                task.cancel()
-            for task in pending:
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
+            try:
+                done, _ = await asyncio.wait(
+                    [changed, *wait_tasks], return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                for task in [changed, *wait_tasks]:
+                    task.cancel()
+                await asyncio.gather(changed, *wait_tasks, return_exceptions=True)
+            if done == {changed}:
+                continue
             for task in done:
                 try:
                     task.result()
@@ -225,6 +256,15 @@ class TelegramAccountManager:
             return listener
         return self.get()
 
+    def _new_listener(self, account: TelegramAccountConfig) -> TelegramUserListener:
+        return TelegramUserListener(
+            self.settings,
+            self._wrap_on_message(account.id),
+            account=account,
+            sent_registry=self.sent_registry,
+            source_may_match=self.source_may_match,
+        )
+
     async def _start_account(
         self,
         account: TelegramAccountConfig,
@@ -232,21 +272,102 @@ class TelegramAccountManager:
         start_watch: bool,
     ) -> None:
         validate_account_id(account.id)
-        listener = TelegramUserListener(
-            self.settings,
-            self._wrap_on_message(account.id),
-            account=account,
-            sent_registry=self.sent_registry,
-            source_may_match=self.source_may_match,
-        )
-        await listener.start()
-        self._listeners[account.id] = listener
-        self._last_errors[account.id] = None
-        if start_watch and self.reconnect_enabled and account.id not in self._watch_tasks:
-            self._watch_tasks[account.id] = asyncio.create_task(
-                self._watch_account(account.id),
-                name=f"tg-watch-{account.id}",
+        listener = self._new_listener(account)
+        try:
+            await listener.start(receive=not self._waiting_for_all)
+        except TelegramLoginRequired:
+            await listener.stop()
+            if not self.settings.mini_app_enabled:
+                raise
+            self._last_errors[account.id] = None
+            self._logins[account.id] = TelegramWebLogin(
+                account, lambda: self._new_listener(account), self._activate_login
             )
+            logger.info("Waiting for Telegram login in Mini App account=%s", account.id)
+            return
+        except BaseException:
+            await listener.stop()
+            raise
+        self._register(listener, start_watch=start_watch)
+
+    def _register(self, listener: TelegramUserListener, *, start_watch: bool) -> None:
+        account_id = listener.account_id
+        self._listeners[account_id] = listener
+        self._listeners_changed.set()
+        self._last_errors[account_id] = None
+        if start_watch and self.reconnect_enabled and account_id not in self._watch_tasks:
+            self._watch_tasks[account_id] = asyncio.create_task(
+                self._watch_account(account_id), name=f"tg-watch-{account_id}"
+            )
+
+    def _resume_if_ready(self) -> None:
+        if self._waiting_for_all and len(self._listeners) == len(self.account_ids):
+            self._waiting_for_all = False
+            for listener in self._listeners.values():
+                listener.start_receiving()
+
+    def _activate_login(self, listener: TelegramUserListener) -> None:
+        if self._stopping.is_set():
+            raise RuntimeError("Telegram account manager is stopping")
+        if not self._waiting_for_all:
+            listener.start_receiving()
+        self._register(listener, start_watch=True)
+        del self._logins[listener.account_id]
+        self._resume_if_ready()
+
+    def _prepare_new_login(self, name: str) -> TelegramWebLogin:
+        try:
+            check_new_account_id(name, self._logins)
+            account = self.settings.new_telegram_account(name)
+        except ValueError as exc:
+            raise LoginError("invalid_account", str(exc), 422) from None
+        try:
+            account.session_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            raise LoginError("session_failed", "请检查会话目录权限。", 500) from None
+
+        def activate(listener: TelegramUserListener) -> None:
+            # A cancelled authorization must never block existing listeners on restart.
+            if self._stopping.is_set():
+                raise RuntimeError("Telegram account manager is stopping")
+            path = self.settings.data_dir / WEB_TELEGRAM_FILENAME
+            ids = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+            write_private_json(path, [*ids, name])
+            self.settings.telegram_accounts.append(account)
+            self._activate_login(listener)
+
+        login = TelegramWebLogin(
+            account, lambda: self._new_listener(account), activate, new_account=True
+        )
+        self._logins[name] = login
+        return login
+
+    async def login(
+        self,
+        account_id: str,
+        owner: int,
+        action: str,
+        value: str,
+        attempt_id: str | None,
+        *,
+        create: bool = False,
+    ) -> LoginResult:
+        if not self._started or self._stopping.is_set() or not self.settings.mini_app_enabled:
+            raise LoginError("login_unavailable", "暂时无法登录，请稍后重试。", 503)
+        login = self._logins.get(account_id)
+        if create and action == "send":
+            if self.settings.get_telegram_account(account_id):
+                raise LoginError("account_exists", "该账号已存在，请从列表继续登录。", 409)
+            if login is None:
+                login = self._prepare_new_login(account_id)
+        elif not login and account_id not in self.account_ids:
+            raise LoginError("account_unavailable", "该账号不存在或未启用。", 404)
+        if not login:
+            raise LoginError("login_unavailable", "该账号已登录或正在重连。", 409)
+        result = await login.submit(owner, action, value, attempt_id)
+        if result.step == "cancelled" and account_id not in self.account_ids:
+            self._logins.pop(account_id, None)
+        return result
 
     def _wrap_on_message(self, account_id: str) -> MessageCallback:
         async def _callback(message: TelegramForwardMessage) -> None:
@@ -266,6 +387,9 @@ class TelegramAccountManager:
                         return
                     try:
                         await self._start_account(account, start_watch=False)
+                        if account_id in self._logins:
+                            return
+                        self._resume_if_ready()
                         logger.info("Telegram account %s reconnected", account_id)
                         continue
                     except Exception as exc:
@@ -307,8 +431,7 @@ def validate_account_id(account_id: str) -> str:
     value = account_id.strip()
     if not _ACCOUNT_ID_RE.fullmatch(value):
         raise ValueError(
-            "Telegram account id must match [A-Za-z0-9][A-Za-z0-9_-]{0,63}, "
-            f"got: {account_id!r}"
+            f"Telegram account id must match [A-Za-z0-9][A-Za-z0-9_-]{{0,63}}, got: {account_id!r}"
         )
     return value
 

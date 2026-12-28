@@ -18,9 +18,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.config import Settings
+from app.config import WEIXIN_CONFIG_FILENAME, Settings
 from app.rules.models import TelegramForwardMessage
 from app.storage.models import ForwardStatus
+from app.storage.private_json import write_private_json
 from app.weixin.client import (
     DEFAULT_LONG_POLL_TIMEOUT_SECONDS,
     WeixinIlinkClient,
@@ -111,6 +112,8 @@ class WeixinService:
         # 出站节流：ilink 对连续 sendmessage 会返回 errcode=-2（限流）。
         self._last_send_at = 0.0
         self._send_lock = asyncio.Lock()
+        self._active_sends = 0
+        self._channel_change = asyncio.Lock()
         # token 失效时挂起的消息（按联系人），等对方发消息刷新 token 后补发。
         self._pending: dict[str, list[PendingWeixinMessage]] = {}
         self._pending_task: asyncio.Task | None = None
@@ -145,6 +148,40 @@ class WeixinService:
             return
         self.state = self.store.load()
         self._ensure_client()
+        await self._start_tasks()
+
+    async def set_enabled(self, enabled: bool) -> None:
+        """Change the running channel without logging out or restarting other channels."""
+        async with self._channel_change:
+            await self._apply_enabled(enabled)
+
+    async def _apply_enabled(self, enabled: bool) -> None:
+        if enabled == self.enabled:
+            return
+        if not enabled and (self._pending or self._flushing_message or self._active_sends):
+            raise WeixinError("微信仍有待发消息，请在发送完成后再停用。")
+        state = self.store.load() if enabled else WeixinState()
+        client = self._client_factory(state.credentials) if enabled else None
+        try:
+            await asyncio.to_thread(
+                write_private_json,
+                self.settings.data_dir / WEIXIN_CONFIG_FILENAME,
+                {"enabled": enabled},
+            )
+        except BaseException:
+            if client is not None:
+                await client.aclose()
+            raise
+        self.settings.weixin_enabled = enabled
+        if not enabled:
+            await self.stop()
+        self.state = state
+        self.login = self._last_error = None
+        self.client = client
+        if enabled:
+            await self._start_tasks()
+
+    async def _start_tasks(self) -> None:
         self._stopping.clear()
         self._task = asyncio.create_task(self._run(), name="weixin-channel")
         if self.settings.weixin_pending_send_enabled:
@@ -643,6 +680,14 @@ class WeixinService:
 
     async def send(self, outbound: WeixinOutboundMessage) -> None:
         """发送消息；token 失效且开启了挂起补发时，消息会排队等 token 刷新。"""
+        async with self._channel_change:
+            self._active_sends += 1
+        try:
+            await self._send_or_queue(outbound)
+        finally:
+            self._active_sends -= 1
+
+    async def _send_or_queue(self, outbound: WeixinOutboundMessage) -> None:
         max_chars = max(50, int(self.settings.weixin_max_text_chars))
         message = PendingWeixinMessage(outbound, split_text(outbound.text, max_chars))
         try:

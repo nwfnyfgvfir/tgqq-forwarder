@@ -47,7 +47,16 @@ export async function request(path, options = {}) {
   return payload;
 }
 
+function scoped(path, account, extra = {}) {
+  const params = new URLSearchParams(extra);
+  if (account) params.set('account', account);
+  const query = params.toString();
+  return query ? `${path}?${query}` : path;
+}
+
 export const api = {
+  systemSettings: () => request('/api/system/settings', { cache: 'no-store' }),
+  saveSettings: (body) => request('/api/system/settings', { method: 'PATCH', cache: 'no-store', body }),
   backupStatus: () => request('/api/system/backups'),
   downloadBackup: () => request('/api/system/backups/download', { method: 'POST', responseType: 'blob' }),
   inspectBackup: (file) => request('/api/system/backups/inspect', { method: 'POST', body: file, headers: { 'Content-Type': 'application/zip' } }),
@@ -55,13 +64,20 @@ export const api = {
   downloadRollback: (id) => request(`/api/system/backups/rollback/${encodeURIComponent(id)}`, { responseType: 'blob' }),
   me: () => request('/api/me'),
   status: () => request('/api/status'),
+  telegramLogin: (account, action, value, attemptId, create = false) => request(
+    `/api/telegram/accounts/${encodeURIComponent(account)}/login`,
+    { method: 'POST', cache: 'no-store', body: { action, value, attempt_id: attemptId, ...(create ? { create } : {}) } },
+  ),
   pause: (paused) => request('/api/settings/paused', { method: 'PATCH', body: { paused } }),
   dialogs: (query = '', limit = 80, account = '') => {
     const params = new URLSearchParams({ query, limit });
     if (account) params.set('account', account);
     return request(`/api/dialogs?${params}`);
   },
-  qqTargets: () => request('/api/qq-targets'),
+  qqTargets: (account) => request(scoped('/api/qq-targets', account)),
+  setQQEnabled: (enabled, account) => request(scoped('/api/qq/enabled', account), { method: 'PATCH', body: { enabled } }),
+  checkQQ: (body, account, create) => request(scoped('/api/qq/check', account, create ? { create } : {}), { method: 'POST', cache: 'no-store', body }),
+  saveQQ: (body, account, create) => request(scoped(create ? '/api/qq/accounts' : '/api/qq/config', account), { method: 'POST', cache: 'no-store', body }),
   rules: () => request('/api/rules?limit=500'),
   rule: (id) => request(`/api/rules/${id}`),
   createRule: (payload) => request('/api/rules', { method: 'POST', body: payload }),
@@ -72,11 +88,13 @@ export const api = {
   previewRule: (payload) => request('/api/rules/preview', { method: 'POST', body: payload }),
   logs: (status = '', limit = 50) => request(`/api/logs?${new URLSearchParams({ status, limit })}`),
   options: () => request('/api/options'),
-  weixinStatus: () => request('/api/weixin/status'),
-  weixinContacts: () => request('/api/weixin/contacts'),
-  weixinLogin: (force = false) => request(`/api/weixin/login${force ? '?force=true' : ''}`, { method: 'POST' }),
-  weixinLoginStatus: () => request('/api/weixin/login'),
-  weixinLogout: () => request('/api/weixin/logout', { method: 'POST' }),
+  addWeixin: (account) => request(scoped('/api/weixin/accounts', account), { method: 'POST' }),
+  weixinStatus: (account) => request(scoped('/api/weixin/status', account)),
+  setWeixinEnabled: (enabled, account) => request(scoped('/api/weixin/enabled', account), { method: 'PATCH', body: { enabled } }),
+  weixinContacts: (account) => request(scoped('/api/weixin/contacts', account)),
+  weixinLogin: (force = false, account) => request(scoped('/api/weixin/login', account, force ? { force } : {}), { method: 'POST' }),
+  weixinLoginStatus: (account) => request(scoped('/api/weixin/login', account)),
+  weixinLogout: (account) => request(scoped('/api/weixin/logout', account), { method: 'POST' }),
   rssSubscriptions: () => request('/api/rss/subscriptions'),
   rssSubscription: (id) => request(`/api/rss/subscriptions/${encodeURIComponent(id)}`),
   createRssSubscription: (payload) => request('/api/rss/subscriptions', { method: 'POST', body: payload }),

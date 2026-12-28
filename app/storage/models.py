@@ -146,7 +146,7 @@ class ForwardTarget(SQLModel, table=True):
     target_id: str = Field(max_length=128)
     guild_id: str | None = Field(default=None, max_length=128)
     channel_id: str | None = Field(default=None, max_length=128)
-    # 仅 Telegram 目标使用：用哪个 Telethon 账号发送（空 = 默认账号）
+    # 发送账号，留空使用该平台的默认账号。
     account_id: str | None = Field(default=None, max_length=64)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

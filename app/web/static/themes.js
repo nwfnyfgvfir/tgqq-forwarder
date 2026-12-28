@@ -52,9 +52,12 @@ export function applyTheme() {
   }
 
   // Do not re-render the page: keep keyboard focus and any unsaved edits.
-  document.querySelectorAll('[data-appearance-shortcut] [data-mode]').forEach((button) => {
-    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
-  });
+  const trigger = document.querySelector('[data-theme-trigger]');
+  if (trigger) {
+    trigger.title = triggerLabel();
+    trigger.setAttribute('aria-label', trigger.title);
+    trigger.querySelector('path').setAttribute('d', modeIcons[mode]);
+  }
   const panel = document.querySelector('[data-appearance]');
   if (!panel) return;
   panel.querySelectorAll('[data-palette]').forEach((button) => {
@@ -67,7 +70,18 @@ export function applyTheme() {
 }
 
 function chooseAppearance(event) {
-  const button = event.target.closest('[data-appearance] button, [data-appearance-shortcut] button');
+  const trigger = event.target.closest('[data-theme-trigger]');
+  if (trigger) {
+    const panel = document.getElementById('theme-picker');
+    panel.hidden = !panel.hidden;
+    trigger.setAttribute('aria-expanded', String(!panel.hidden));
+    return;
+  }
+  if (!event.target.closest('[data-appearance]')) {
+    closeThemePicker();
+    return;
+  }
+  const button = event.target.closest('button');
   if (!button) return;
   const choice = button.dataset;
   if (Object.keys(THEMES).includes(choice.palette)) theme = choice.palette;
@@ -82,9 +96,23 @@ function chooseAppearance(event) {
   applyTheme();
 }
 
-export function bindThemeSettings() {
-  // The System page is reconstructed on navigation. Delegate once to a stable root.
+export function closeThemePicker(restoreFocus = false) {
+  const trigger = document.querySelector('[data-theme-trigger][aria-expanded="true"]');
+  if (!trigger) return false;
+  document.getElementById('theme-picker').hidden = true;
+  trigger.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) trigger.focus({ preventScroll: true });
+  return true;
+}
+
+function bindThemeSettings() {
   document.addEventListener('click', chooseAppearance);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && closeThemePicker(true)) event.preventDefault();
+  });
+  document.addEventListener('focusin', event => {
+    if (!event.target.closest('[data-theme-trigger], [data-appearance]')) closeThemePicker();
+  });
 }
 
 function refreshAutoScheme() {
@@ -103,36 +131,42 @@ export function initTheme(tg) {
 }
 
 const modeIcons = {
-  auto: 'M3 4h18v13H3z M12 17v3m-4 0h8',
+  auto: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 3a9 9 0 0 0 0 18Z',
   light: 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z',
   dark: 'M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z',
 };
 
-export function renderModeToggle() {
-  const buttons = ['light', 'dark', 'auto'].map((key) => `
-    <button type="button" data-mode="${key}" aria-pressed="${mode === key}">
-      <svg viewBox="0 0 24 24" fill="none" width="17" height="17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${modeIcons[key]}"/></svg>
-      ${MODES[key]}
-    </button>`).join('');
-  return `<div data-appearance-shortcut role="group" aria-label="明暗模式">${buttons}</div>`;
+function modeIcon(key) {
+  return `<svg viewBox="0 0 24 24" fill="none" width="19" height="19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${modeIcons[key]}" fill-rule="evenodd"/></svg>`;
 }
 
-export function renderThemeSettings() {
+function triggerLabel() {
+  return `主题模式 · ${MODES[mode]} · ${THEMES[theme]}`;
+}
+
+export function renderThemePicker() {
+  return `
+    <button type="button" data-theme-trigger aria-expanded="false" aria-controls="theme-picker"
+      aria-label="${triggerLabel()}" title="${triggerLabel()}">${modeIcon(mode)}</button>
+    ${renderThemeSettings(true)}`;
+}
+
+export function renderThemeSettings(popup = false) {
   const palettes = Object.entries(THEMES).map(([key, label]) => `
     <button type="button" data-palette="${key}" aria-pressed="${theme === key}">
-      <span class="theme-sample" aria-hidden="true"><i></i></span>
+      <span class="theme-sample" aria-hidden="true"></span>
       ${label}
     </button>`).join('');
   const modes = Object.entries(MODES).map(([key, label]) => `
-    <button type="button" data-mode="${key}" aria-pressed="${mode === key}">${label}</button>`).join('');
+    <button type="button" data-mode="${key}" aria-pressed="${mode === key}">${modeIcon(key)}${label}</button>`).join('');
   return `
-    <section class="panel appearance" data-appearance aria-label="外观">
+    <section class="panel appearance" data-appearance aria-label="外观" ${popup ? 'id="theme-picker" hidden' : ''}>
       <div class="panel-head">
-        <h2>外观</h2>
+        <h2>${popup ? '主题模式' : '外观'}</h2>
         <span class="muted" role="status" data-appearance-status>${description()}</span>
       </div>
+      <div class="theme-options theme-modes" role="group" aria-label="明暗模式">${modes}</div>
       <div class="theme-options theme-palettes" role="group" aria-label="主题">${palettes}</div>
-      <div class="theme-options" role="group" aria-label="明暗模式">${modes}</div>
     </section>
   `;
 }

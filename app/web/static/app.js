@@ -1,4 +1,4 @@
-import { initTheme } from './themes.js?v=20261214-tide';
+import { closeThemePicker, initTheme } from './themes.js?v=20261214-tide';
 import { api } from './api.js?v=20261214-tide';
 import { renderShell, updateNotice } from './components.js?v=20261214-tide';
 import {
@@ -61,7 +61,12 @@ function returnFromStudio(saved, notice) {
 }
 
 function goBack() {
-  if (state.loading) return;
+  if (state.loading || closeThemePicker(true)) return;
+  const systemDialog = root.querySelector('.system-dialog[open]');
+  if (systemDialog) {
+    systemDialog.querySelector('[data-dialog-cancel]').click();
+    return;
+  }
   if (state.route === 'subscriptions' && handleSubscriptionBack(root)) return;
   if (state.route === 'studio') leaveStudio(() => returnFromStudio());
   else navigate('dashboard');
@@ -96,7 +101,20 @@ function render(current, patch) {
     const inner = loading
       ? '<section class="launch-screen"><h1>正在加载管理台…</h1></section>'
       : (views[route] || renderDashboard)(current);
+    // The shell is replaced on navigation. Start at the last painted position,
+    // including when another tab is tapped mid-animation.
+    const previous = root.querySelector('.nav-slider')?.getBoundingClientRect();
     root.innerHTML = renderShell(inner, current);
+    const slider = root.querySelector('.nav-slider');
+    if (previous?.width && slider?.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const next = slider.getBoundingClientRect();
+      if (next.width && (previous.x !== next.x || previous.y !== next.y)) {
+        slider.animate([
+          { transform: `translate(${previous.x - next.x}px, ${previous.y - next.y}px)` },
+          { transform: 'translate(0, 0)' },
+        ], { duration: 340, easing: 'cubic-bezier(.22, .88, .3, 1.07)' });
+      }
+    }
     if (route === 'dashboard') tg?.BackButton?.hide();
     else tg?.BackButton?.show();
     if (loading) return;

@@ -20,7 +20,7 @@ TGQQ Forwarder 用于在 Telegram、QQ 官方机器人、个人微信之间按�
 - 使用 QQ 官方机器人 WebSocket 模式连接 QQ。
 - 支持转发到 QQ 群、C2C、频道、频道私信场景。
 - 通过 Telegram 管理 Bot 查看状态、管理规则、查询日志。
-- 提供 Telegram Mini App 管理台，可用可视化规则工坊管理关键词、目标、模板、日志和暂停状态；系统页可直接扫码登录个人微信。
+- 提供 Telegram Mini App 管理台，可管理规则、订阅和转发状态。系统页可添加多个 Telegram 账号、QQ 官方机器人和个人微信账号。
 - 内置 RSS / RSSHub 订阅：在管理台「订阅」入口统一管理，新条目发布到 Telegram 频道/群；想让订阅内容进 QQ / 微信，在该频道上再建一条转发规则即可（订阅页的「配置转发规则」按钮会自动预填来源频道）。可选把非中文条目自动翻译成中文（原文在上、译文在下）。
 - 使用 Docker Compose 部署到 VPS。
 - GitHub Actions 为 PR 运行测试和代码检查。推送 `v*` 标签时，检查通过后自动发布 Docker 镜像。
@@ -119,39 +119,39 @@ cp .env.example .env
 nano .env
 ```
 
-必须填写：
+新部署只需在 `.env` 中保留镜像、管理 Bot 和面板入口。
 
 ```env
 TGQQ_IMAGE=ghcr.io/你的GitHub用户名/你的仓库名:latest
-TELEGRAM_API_ID=123456
-TELEGRAM_API_HASH=请替换为你的_api_hash
-TELEGRAM_PHONE=+8613800000000
 TG_ADMIN_BOT_TOKEN=123456:请替换为你的管理BotToken
-ADMIN_TELEGRAM_USER_IDS=11111111,22222222
-TG_ADMIN_BOT_CONNECT_TIMEOUT=15
-TG_ADMIN_BOT_REQUEST_TIMEOUT=30
-TG_ADMIN_BOT_POOL_TIMEOUT=15
-TG_ADMIN_BOT_POLL_TIMEOUT=30
-TG_ADMIN_BOT_POLL_READ_TIMEOUT=45
-# 可选：Bot API（api.telegram.org）代理。留空则沿用容器 HTTP_PROXY / HTTPS_PROXY。
-# Telethon 走 MTProto，不受此项影响；RSS 发布与管理 Bot 共用该设置。
-# TELEGRAM_BOT_PROXY=http://host.docker.internal:7890
-# TELEGRAM_BOT_PROXY=socks5://host.docker.internal:1080
-QQ_BOT_APPID=请替换为你的QQ机器人AppID
-QQ_BOT_SECRET=请替换为你的QQ机器人Secret
+ADMIN_TELEGRAM_USER_IDS=11111111
+MINI_APP_ENABLED=true
+MINI_APP_PUBLIC_URL=https://你的域名.example.com
 ```
 
-说明：
-
-- `TGQQ_IMAGE` 必须填写 GitHub Actions 已发布到 GHCR 的真实镜像地址，例如 `ghcr.io/alice/tgqq-forwarder:latest`。
-- `TELEGRAM_API_ID` 和 `TELEGRAM_API_HASH` 从 <https://my.telegram.org/apps> 获取。
-- `TG_ADMIN_BOT_TOKEN` 由 Telegram 的 BotFather 创建。
-- `ADMIN_TELEGRAM_USER_IDS` 是允许管理本程序的 Telegram 用户 ID，多个 ID 用英文逗号分隔。
-- `QQ_BOT_APPID` 与 `QQ_BOT_SECRET` 来自 QQ 官方机器人后台。
+- 使用远程镜像时，将 `TGQQ_IMAGE` 换成实际地址。本地构建可以省略这项。
+- 从 BotFather 获取管理 Bot Token。管理员填 Telegram 用户 ID，多人用英文逗号分隔。
+- 将公开 HTTPS 地址反向代理到默认端口 `8000`。如需更改端口，在 `.env` 中另设 `MINI_APP_PORT`。管理 Bot、管理员白名单和面板入口需要在管理台启动前确定。
+- 启动面板无需提前填写 Telegram 用户 API 凭据、QQ 密钥或微信登录信息。只使用 QQ 或微信时可以跳过 Telegram 用户登录。
 
 ### 5. 首次登录 Telegram 用户账号
 
-首次运行前，需要授权 Telegram 用户账号。
+可通过管理台网页或命令行完成授权。两种方式共用同一个账号的会话文件，请勿同时操作。
+
+**网页登录**
+
+1. 按第 6 步启动服务。在 Telegram 中向管理 Bot 发送 `/app`，打开「系统 → 运行配置 → Telegram 监听与发送」。使用 [Telegram 应用管理](https://my.telegram.org/apps) 的 API ID 和 API Hash，打开监听开关并保存。等待服务重启。
+2. 在「系统 → Telegram 账号」点击右侧添加账号图标并填写账号名称。已配置的待登录账号可点该行右侧的登录箭头。普通浏览器直接打开网址无法通过 Telegram 管理员鉴权。
+3. 已配置手机号时，确认页面显示的尾号。未配置时，输入含国家或地区代码的手机号。点击「获取验证码」，输入收到的验证码。若已开启两步验证，继续填写 Telegram 云密码。
+4. 登录成功后会自动开始监听，无需重启。默认 `TELEGRAM_REQUIRE_ALL_ACCOUNTS=true` 时，启动阶段会等所有启用账号完成授权后一起监听。设为 `false` 时已授权账号可以先运行。
+
+网页新增账号使用全局 Telegram API 凭据，授权成功后才写入 `DATA_DIR/.telegram-accounts.json`。会话保存在 `TELEGRAM_SESSIONS_DIR/<账号名>/account.session`。账号名称在同一平台内唯一，使用 1–64 位字母、数字、下划线或短横线，以字母或数字开头。
+
+每次登录申请保留 5 分钟，验证码有效期以 Telegram 为准。离开管理台查看验证码后，可由同一管理员重新打开对应账号，用相同号码继续。重新获取验证码至少间隔 60 秒。取消登录会释放临时连接。仅在自己信任的管理台输入登录信息。
+
+**命令行登录**
+
+未启用 Mini App 时，在环境变量中设置 `TELEGRAM_API_ID`、`TELEGRAM_API_HASH`，并根据需要设置 `TELEGRAM_PHONE`。首次启动前按以下步骤授权。
 
 **单账号（兼容旧配置）**：
 
@@ -230,145 +230,23 @@ docker compose -f docker-compose.build.yml up -d --build
 
 ## 配置项说明
 
-`.env.example` 中的主要配置：
+在「系统 → 运行配置」中展开分组即可查看常用项。独立 Bot、超时、重试和媒体处理参数等收在「高级设置」中。按中文名称或环境变量名搜索时会自动展开匹配项。可以一次修改多个分组，点击「保存并重启」统一生效。重启期间转发会短暂中断。
 
-```env
-APP_ENV=production
-TZ=Asia/Shanghai
-LOG_LEVEL=INFO
-TGQQ_IMAGE=ghcr.io/你的GitHub用户名/你的仓库名:latest
+| 面板位置 | 管理内容 |
+| --- | --- |
+| Telegram 监听与发送 | API 凭据、监听、重连、跨账号去重、媒体、发送 Bot |
+| RSS 抓取与发布 | 自动抓取、独立发布 Bot、内网主机白名单、频率和重试 |
+| RSS 翻译 | 翻译开关、接口、密钥、模型、目标语言和并发 |
+| QQ 媒体与内容审核 | 附件限制、审核开关、模型、视频抽帧、语音转写 |
+| 微信收发与重试 | 扫码、收发、媒体、超时和挂起补发 |
+| 转发队列与存储 | 并发、队列、清理周期、日志、备份限额和管理 Bot 默认模板 |
+| 管理 Bot 连接 | 连接、请求和轮询超时 |
 
-DATA_DIR=/app/data
-LOG_DIR=/app/data/logs
-MEDIA_DIR=/app/data/media
-DATABASE_URL=sqlite+aiosqlite:////app/data/app.db
+QQ 凭据、各账号开关和登录操作在各自的账号卡片中单独管理。面板只将变更字段写入 `DATA_DIR/.panel-settings.json`，这些字段优先于环境变量和已还原配置。仅修改模板不会更改现有部署。未在面板修改的值仍取自部署配置或程序默认值。
 
-TELEGRAM_API_ID=123456
-TELEGRAM_API_HASH=请替换为你的_api_hash
-TELEGRAM_PHONE=+8613800000000
-TELEGRAM_SESSION_PATH=/app/data/sessions/user.session
-TELEGRAM_SESSIONS_DIR=/app/data/sessions
-# 多账号示例（省略 session_path 时默认 sessions/<id>/account.session）：
-# TELEGRAM_ACCOUNTS_JSON=[{"id":"main","phone":"+8613800000000"},{"id":"news","phone":"+8613900000000"}]
-TELEGRAM_REQUIRE_ALL_ACCOUNTS=true
-TELEGRAM_RECONNECT_ENABLED=true
-TELEGRAM_RECONNECT_DELAY_SECONDS=5.0
-TELEGRAM_DEDUPE_CROSS_ACCOUNT=false
-TELEGRAM_DOWNLOAD_MEDIA=true
-TELEGRAM_FORWARD_LINK_PREVIEW_MEDIA=false
-TELEGRAM_MAX_MEDIA_MB=20
-TELEGRAM_ALBUM_BUFFER_SECONDS=2.0
-MEDIA_CLEANUP_INTERVAL_SECONDS=3600
-MEDIA_RETENTION_SECONDS=86400
-FORWARD_LOG_RETENTION_DAYS=0
-RSS_HISTORY_RETENTION_DAYS=0
+已设置的密钥和 AI 接口地址不会回显。留空会保留现有值，点「清除」再保存可移除设置或恢复默认值。文件中可能含明文凭据，请限制数据目录及完整备份的访问权限。
 
-# RSS / RSSHub 订阅（在 Mini App「订阅」入口管理，默认复用管理 Bot 发布）
-RSS_ENABLED=true
-# 可选：独立发布 Bot 的 token，只用于 sendMessage，不会开启 getUpdates
-# RSS_BOT_TOKEN=123456:请替换为发布BotToken
-RSS_POLL_SECONDS=10
-RSS_REQUEST_TIMEOUT_SECONDS=20
-RSS_MAX_FEED_BYTES=2097152
-RSS_MAX_ENTRIES_PER_FEED=500
-RSS_SEND_INTERVAL_SECONDS=1.1
-RSS_MAX_SEND_ATTEMPTS=5
-# 非公网地址默认拒绝；自建 RSSHub（如 docker-compose 服务名 rsshub）在此显式登记
-RSS_ALLOWED_PRIVATE_HOSTS=
-# RSS 条目自动翻译：调用 OpenAI 兼容的 /v1/chat/completions 接口，源语言自动检测，
-# 非中文才翻译，原文在上、译文在下。可对接 OpenAI、DeepSeek、通义千问、自建网关等。
-# 接口地址可填完整端点（.../v1/chat/completions）或基础地址（.../v1，自动补全）。
-# API Key 与接口地址均视为凭据不要外泄；翻译失败自动回退原文，可整体关闭。
-RSS_TRANSLATE_ENABLED=true
-RSS_TRANSLATE_TARGET=ZH
-RSS_TRANSLATE_API_URL=https://api.openai.com/v1/chat/completions
-RSS_TRANSLATE_API_KEY=
-RSS_TRANSLATE_MODEL=gpt-4o-mini
-RSS_TRANSLATE_TIMEOUT_SECONDS=30
-RSS_TRANSLATE_MAX_CHARS=1200
-RSS_TRANSLATE_MAX_CONCURRENCY=1
-RSS_TRANSLATE_MAX_ATTEMPTS=3
-RSS_TRANSLATE_RETRY_BACKOFF_SECONDS=1
-
-TG_ADMIN_BOT_TOKEN=123456:请替换为你的管理BotToken
-ADMIN_TELEGRAM_USER_IDS=11111111,22222222
-TG_ADMIN_BOT_CONNECT_TIMEOUT=15
-TG_ADMIN_BOT_REQUEST_TIMEOUT=30
-TG_ADMIN_BOT_POOL_TIMEOUT=15
-TG_ADMIN_BOT_POLL_TIMEOUT=30
-TG_ADMIN_BOT_POLL_READ_TIMEOUT=45
-# 可选：Bot API（api.telegram.org）代理。留空则沿用容器 HTTP_PROXY / HTTPS_PROXY。
-# Telethon 走 MTProto，不受此项影响；RSS 发布与管理 Bot 共用该设置。
-# TELEGRAM_BOT_PROXY=http://host.docker.internal:7890
-# TELEGRAM_BOT_PROXY=socks5://host.docker.internal:1080
-
-QQ_BOT_APPID=请替换为你的QQ机器人AppID
-QQ_BOT_SECRET=请替换为你的QQ机器人Secret
-QQ_ENABLE_GROUP_C2C=true
-QQ_ENABLE_GUILD_DIRECT_MESSAGE=false
-QQ_ALLOW_SEND_WITHOUT_CACHED_MSG_ID=true
-QQ_USE_MARKDOWN=true
-QQ_AI_MODERATION_ENABLED=false
-
-MINI_APP_ENABLED=true
-MINI_APP_HOST=0.0.0.0
-MINI_APP_PORT=8000
-MINI_APP_PUBLIC_URL=https://你的域名.example.com
-MINI_APP_AUTH_TTL_SECONDS=3600
-MINI_APP_ALLOWED_ORIGINS=https://你的域名.example.com
-
-# 单条 QQ 发送（含多图与重试）总超时；超时后记失败并继续消费队列
-QQ_SEND_TIMEOUT_SECONDS=120
-# QQ 入站附件下载（图片/视频/文件）；关闭后转发只带 `[图片] https://...` 文本
-QQ_DOWNLOAD_MEDIA=true
-QQ_MAX_MEDIA_MB=20
-QQ_MEDIA_TIMEOUT_SECONDS=30
-FORWARD_QUEUE_SIZE=1000
-FORWARD_CONCURRENCY=4
-FORWARD_DRAIN_TIMEOUT_SECONDS=10
-TGQQ_STOP_GRACE_PERIOD=30s
-
-# 转发到 Telegram（QQ / 微信 → TG）。目标用「用户账号」发送时不需要任何新配置，
-# 直接复用已登录的 Telethon 账号；想用 Bot API 发送时再填下面两项。
-# 留空会依次回退 RSS_BOT_TOKEN、TG_ADMIN_BOT_TOKEN。
-TELEGRAM_SEND_BOT_TOKEN=
-# 单条 Telegram 发送超时（秒）
-TELEGRAM_SEND_TIMEOUT_SECONDS=60
-
-# 个人微信（可选，默认关闭）。开启后可用扫码登录，把微信消息转发到 QQ，
-# 或把 Telegram 消息转发到微信好友。
-WEIXIN_ENABLED=false
-WEIXIN_ACCOUNT_ID=default
-# 登录凭证与 context_token 落盘目录（0600 权限，等同账号凭据）
-WEIXIN_STATE_DIR=/app/data/weixin
-WEIXIN_BASE_URL=https://ilinkai.weixin.qq.com
-WEIXIN_CDN_BASE_URL=https://novac2c.cdn.weixin.qq.com/c2c
-# 扫码 bot 类型，与 openclaw-weixin 默认值一致，一般无需修改
-WEIXIN_BOT_TYPE=3
-# 长轮询超时与接口超时（秒）
-WEIXIN_LONG_POLL_TIMEOUT_SECONDS=35
-WEIXIN_API_TIMEOUT_SECONDS=60
-# 二维码轮询间隔与最多自动刷新次数
-WEIXIN_QR_POLL_INTERVAL_SECONDS=1.5
-WEIXIN_QR_MAX_REFRESH=3
-# 单条微信发送超时（秒）与单条文本长度上限（超长会自动分段）
-WEIXIN_SEND_TIMEOUT_SECONDS=60
-WEIXIN_MAX_TEXT_CHARS=1500
-# 微信连续发送会被限流（errcode=-2 prepare failed）；两条消息最小间隔与 -2 重试间隔
-WEIXIN_SEND_MIN_INTERVAL_SECONDS=2
-WEIXIN_SEND_RETRY_DELAYS_SECONDS=2,4
-# token 失效时把消息挂起，等对方发消息（token 刷新）后自动补发（默认关闭）
-WEIXIN_PENDING_SEND_ENABLED=false
-WEIXIN_PENDING_SEND_TTL_SECONDS=3600
-WEIXIN_PENDING_SEND_MAX_PER_CONTACT=5
-WEIXIN_PENDING_SEND_RETRY_SECONDS=120
-# 微信媒体收发开关与单文件大小上限
-WEIXIN_DOWNLOAD_MEDIA=true
-WEIXIN_SEND_MEDIA=true
-WEIXIN_MAX_MEDIA_MB=20
-```
-
-转发默认同时处理最多 4 个目标，同一目标 ID 按消息入队顺序发送。`FORWARD_QUEUE_SIZE` 统计等待和投递中的来源消息，达到上限会记录丢弃。规则配置变更、停用或删除后，按旧版本排队的投递会记为 `skipped`。开启 `TELEGRAM_DEDUPE_CROSS_ACCOUNT` 后，同一条 Telegram 消息按命中的规则去重，每条规则只投递一次。正常停机默认共用 10 秒等待 Telegram 已接收的消息处理完成、合并相册并排空转发队列。提高 `FORWARD_DRAIN_TIMEOUT_SECONDS` 时，请给 Docker 的 `TGQQ_STOP_GRACE_PERIOD` 留出额外的通道关闭时间。
+使用默认 Docker 部署时无需配置数据路径。自定义数据库、挂载目录、管理 Bot 代理、面板鉴权或网络地址仍通过部署环境设置。下文提到的运行参数名也可以直接用于面板搜索。
 
 ## 个人微信（扫码登录）
 
@@ -392,7 +270,9 @@ WEIXIN_MAX_MEDIA_MB=20
 
 ### 1. 开启通道
 
-在 `.env` 中设置 `WEIXIN_ENABLED=true` 后重启容器：
+在管理台「系统 → 个人微信」打开开关即可启用。点标题右侧的添加账号图标，可给新微信号命名并单独扫码登录。通过账号标签切换当前微信号，开关、登录、退出和联系人均按账号独立管理。服务会恢复已有会话，未登录时自动显示二维码。关闭开关会停止收发并保留登录会话。如需清除凭据，先点「退出登录」。网页开关保存在 `DATA_DIR/.weixin.json`，优先于环境变量和还原的配置。
+
+未在网页设置过开关时，也可以在 `.env` 中设置 `WEIXIN_ENABLED=true` 后重启容器。
 
 ```bash
 docker compose up -d
@@ -424,13 +304,11 @@ docker compose run --rm tgqq-forwarder python -m app.weixin.login
 
 在规则工坊里：
 
-- **来源平台** 选 `Telegram`、`个人微信` 或 `QQ 机器人`，留空表示任意；
-- **投递目标** 是一个列表，可以点「＋ 添加目标」加任意多行，每行独立选择平台（`QQ 机器人` / `个人微信` / `Telegram`）与目标 ID；
-- 目标是微信时，目标 ID 选一个已缓存联系人（wxid），类型固定为 `friend`；
-- 目标是 Telegram 时，类型选 `用户账号发送`（默认，可再选发送账号）或 `Bot 发送`；目标 ID 填数字 `chat_id`、`@频道用户名`，或 `me`（收藏夹，仅用户账号）；
-- 点下方的「QQ 缓存目标」/「微信联系人」/「Telegram 会话」卡片可以直接把该目标追加进列表，重复的会自动跳过。
-
-微信目标只能发给最近主动给本号发过消息的联系人，因为协议要求每次发送都带上该联系人的 `context_token`。联系人列表会随收到的消息自动累积，可在规则工坊的微信联系人卡片中直接选择。
+- 在「来源会话」里按名称或 ID 搜索，也可选「任意会话」。选定具体会话后会自动填写来源平台、类型和可用的监听账号。
+- 在「投递目标」中选择平台和类型，点「接收会话」直接选择。需要多个目标时，点「＋ 添加目标」逐行设置。
+- QQ 列表来自机器人互动缓存，按群、私聊、频道或频道私信筛选。微信只支持好友，发送前需要对方最近主动发来消息。
+- Telegram 列表来自所选用户账号最近的 200 个会话。选择「Bot 发送」时，需另行确保 Bot 在该会话有发言权限。
+- 来源和目标都保留「手动填写」。Telegram 目标可填写 `chat_id`、`@频道用户名` 或 `me`（用户账号的收藏夹）。
 
 **QQ / 微信 → Telegram 的最小配置**：建一条来源平台为 `QQ 机器人`（或 `个人微信`）、匹配模式为「全部消息」、目标为某个 Telegram 会话的规则即可。用用户账号发送时，消息会显示为该 Telegram 账号发出的；想让频道里显示为机器人发的，就改用 `Bot 发送`，并把 Bot 拉进目标频道。
 
@@ -470,13 +348,29 @@ docker compose run --rm tgqq-forwarder python -m app.weixin.login
 - 规则工坊：选择来源平台/会话、维护多目标投递列表（QQ / 微信 / Telegram 可混排），编辑关键词、正则、媒体类型、模板并实时预览。
 - 规则库：编辑、复制、启用/禁用、删除规则，卡片上直接显示该规则的多个目标；关键词规则会自动解码显示。
 - 日志页：查看最近转发结果和错误（每个目标一条，含来源/目标平台与目标 ID）。
-- 系统页：下载完整备份、校验并还原全部应用数据，查看部署状态、个人微信扫码登录与排查提示。
+- 系统页提供 Telegram 账号登录、QQ 机器人和微信通道开关、机器人配置、微信扫码登录、外观切换、运行状态和完整备份与还原。
+
+### 网页配置 QQ 官方机器人
+
+点「系统 → QQ 机器人」标题右侧的添加账号图标，填写名称、AppID 和 AppSecret，选择是否立即启用。新增机器人无需重启。不同机器人需要不同的 AppID。切换账号标签可查看各自的运行状态和开关。
+
+在规则的「消息来源」选择监听账号，在每个「投递目标」选择发送账号。会话和联系人根据当前账号加载。发送账号留空时使用该平台的默认账号。额外 QQ 和微信的开关与配置按账号保存在 `DATA_DIR/channel-accounts/`，完整备份会包含这些文件。
+
+修改已配置的机器人或配置默认机器人时，请按以下步骤操作。
+
+1. 从管理 Bot 打开「系统 → QQ 机器人」，点击铅笔图标，启用机器人并填写 QQ 开放平台的 AppID 和 AppSecret。保留 AppID 时，密钥留空表示沿用原值。更换 AppID 需要配套的新密钥。
+2. 可展开「消息与附件设置」，调整群聊与单聊、频道私信、Markdown、无缓存消息 ID 发送和入站附件下载。点击「验证凭据」会向 QQ 请求访问令牌，仅检查凭据，不保存配置，也不验证消息权限。
+3. 点击「保存并重启」后，整个转发服务会短暂中断。等管理台刷新，再检查 WebSocket 状态。若仍显示连接异常，请核对凭据和平台权限。
+
+「系统 → QQ 机器人」的开关只启停 QQ 连接，不会重启其他服务。停用会保留凭据，重新连接后需通过机器人互动重新积累会话缓存。未配置凭据时，点「启用」会打开配置框。修改机器人配置仍需重启服务。微信和 QQ 开关都会检查是否还有其他通道可用。
+
+网页保存的设置位于 `DATA_DIR/.qq-bot.json`，只覆盖表单内的 QQ 字段，优先于环境变量和还原的配置。文件包含明文密钥，需限制数据目录的访问权限。完整备份会包含当前生效的 QQ 配置。未启用 Mini App 时，启用 QQ 仍需在启动前提供凭据。
 
 ### 外观与移动导航
 
-新客户端默认使用「潮汐信图」，浅色为晨潮，深色为夜航。原有的石墨薄荷、群青纸面和琥珀路线图仍可在「系统与部署 → 外观」选择，已保存的偏好保持不变。明暗模式与主题独立：浅色、深色或自动（优先跟随 Telegram，普通浏览器跟随系统）。外观只保存在当前客户端。
+点击「转发总览」右上角的主题图标，或进入「系统 → 外观」，即可切换自动、浅色和深色模式，也可选择潮汐信图（默认）、石墨薄荷、群青纸面或琥珀路线图。自动模式优先跟随 Telegram，普通浏览器跟随系统。外观只保存在当前客户端。
 
-手机底部保留总览、规则、订阅和日志。总览显示最近 5 条投递；从近 30 条中统计的失败数可直达完整失败日志。点通道状态可跳到对应的 Telegram、QQ 或微信设置。
+手机底部可切换总览、规则、订阅、日志和系统。总览显示最近 5 条投递，点击近 30 条中的失败统计可查看完整失败日志。点通道状态可跳到对应的 Telegram、QQ 或微信设置。
 
 ### RSS 订阅工作清单
 
@@ -484,7 +378,7 @@ docker compose run --rm tgqq-forwarder python -m app.weixin.login
 
 ### 完整备份与还原
 
-在管理台「系统与部署 → 完整备份与还原」操作：
+在管理台进入「系统 → 完整备份与还原」。
 
 1. 点击「下载完整备份」，保存生成的 ZIP。
 2. 还原时选择 ZIP，等待上传与校验，核对备份时间、文件数量和数据大小。
@@ -497,7 +391,7 @@ docker compose run --rm tgqq-forwarder python -m app.weixin.login
 
 **ZIP 包未加密，包含密钥和登录会话。仅管理员可下载或上传，请妥善保管并仅还原可信备份。** 校验预览不会显示凭据。还原会覆盖当前数据，并恢复备份里的管理 Bot 和管理员名单；如与当前不同，需要从恢复后的管理 Bot 重新进入管理台。
 
-还原时所有路径会迁移到当前 `DATA_DIR` 下，自定义外部目录也会收纳到其中；不会按备份里的绝对路径向系统任意位置写入。外部目录原文件保留，应用改用还原后的副本。有效配置保存在 `DATA_DIR/.restored-settings.json`，优先于 `.env` 与容器环境变量；之后调整配置需编辑此文件，或删除它以重新使用 `.env`。原 `.env` 若存在，会一并保存为 `DATA_DIR/.restored.env` 供参考。
+还原时所有路径会迁移到当前 `DATA_DIR` 下，自定义外部目录也会收纳到其中；不会按备份里的绝对路径向系统任意位置写入。外部目录原文件保留，应用改用还原后的副本。有效配置保存在 `DATA_DIR/.restored-settings.json`，优先于 `.env` 与容器环境变量；之后可以在管理面板调整运行配置。原 `.env` 若存在，会一并保存为 `DATA_DIR/.restored.env` 供参考。
 
 还原包会核对格式、文件清单、大小、SHA-256 与数据库完整性，并拒绝路径穿越、重复路径、链接和解压超限。覆盖期间记录恢复日志；写入失败会回退，意外退出后会在下次启动、打开数据库前恢复。如果数据切换已提交，重启会完成收尾并保留原始回滚编号。还原前备份保留在 `DATA_DIR/.backup/rollback-*.zip`，可在系统页下载。完整备份目前支持项目默认的文件型 SQLite；建议用同版本程序还原。
 
@@ -527,16 +421,7 @@ CLI 还原先校验并安排任务；随后启动或重启服务才会执行覆�
 
 ### Mini App 配置
 
-`.env` 中启用并配置：
-
-```env
-MINI_APP_ENABLED=true
-MINI_APP_HOST=0.0.0.0
-MINI_APP_PORT=8000
-MINI_APP_PUBLIC_URL=https://你的域名.example.com
-MINI_APP_AUTH_TTL_SECONDS=3600
-MINI_APP_ALLOWED_ORIGINS=https://你的域名.example.com
-```
+第 4 步的模板已包含面板开关和公开地址。同源部署无需额外填写跨域配置。自定义部署可以按需指定 `MINI_APP_HOST`、`MINI_APP_PORT`、`MINI_APP_ALLOWED_ORIGINS` 或 `MINI_APP_AUTH_TTL_SECONDS`。
 
 安全规则：
 
@@ -733,7 +618,7 @@ QQ_USE_MARKDOWN=true
 
 ### QQ AI 内容审核
 
-默认关闭。需要时在 `.env` 中启用，重启服务后生效：
+默认关闭。在「系统 → 运行配置 → QQ 媒体与内容审核」开启并保存。以下参数名可用于面板搜索。
 
 ```env
 QQ_AI_MODERATION_ENABLED=true
@@ -841,7 +726,7 @@ RSS 清理移除已发布或已跳过条目的正文和历史记录，并保留�
 - **翻译判断**：默认使用本地规则；中英混排、技术内容可选择 **AI 语义判断**。本地规则先排除链接、邮箱、代码、数字和符号，避免把汉字较多的日文或中文里的完整外语段落直接当作中文跳过。AI 模式逐字段判断正文是否真正需要翻译，产品名、缩写、版本号通常不需要翻译；真正的外语句子即使夹在中文里也会送去翻译。AI 判断使用已有翻译接口、凭据和模型，会增加判断请求；每批最多 10 个字段，成功判断按文本和目标语言缓存 30 分钟。判断超时、接口异常或返回格式错误时立即回退本地规则，不阻塞原有发布流程。预览显示每个字段的判断来源、结果和原因。更换判断方式会清理尚未发布条目的旧翻译缓存，已发布内容不重发。
 - 保存前可点「预览」真实抓取该源并渲染消息效果，**不保存、不建基线、不发送**；预览同样会展示译文。
 
-> 翻译使用 **OpenAI 兼容的 `/v1/chat/completions` 接口**，可对接 OpenAI、DeepSeek、通义千问或任意自建网关：只需填接口地址、API Key 与模型名。接口地址可填完整端点（如 `https://api.openai.com/v1/chat/completions`），也可填基础地址（如 `https://api.deepseek.com/v1`），会**自动补全 `/chat/completions` 路径**。**API Key 与接口地址均视为凭据，不要外泄**；本地规则模式不额外请求 AI 判断；**翻译失败会自动回退原文**，不影响抓取与发布。AI 判断采用 JSON 模式并在本地严格校验字段，接口不支持 JSON 模式时按判断失败回退。协议依据：[OpenAI Docs：JSON mode](https://developers.openai.com/api/docs/guides/structured-outputs#json-mode)（单一官方来源）。可在 `.env` 关闭或调整：
+> 翻译使用 **OpenAI 兼容的 `/v1/chat/completions` 接口**，可对接 OpenAI、DeepSeek、通义千问或任意自建网关：只需填接口地址、API Key 与模型名。接口地址可填完整端点（如 `https://api.openai.com/v1/chat/completions`），也可填基础地址（如 `https://api.deepseek.com/v1`），会**自动补全 `/chat/completions` 路径**。**API Key 与接口地址均视为凭据，不要外泄**；本地规则模式不额外请求 AI 判断；**翻译失败会自动回退原文**，不影响抓取与发布。AI 判断采用 JSON 模式并在本地严格校验字段，接口不支持 JSON 模式时按判断失败回退。协议依据：[OpenAI Docs：JSON mode](https://developers.openai.com/api/docs/guides/structured-outputs#json-mode)（单一官方来源）。可在「系统 → 运行配置 → RSS 翻译」关闭或调整。以下参数名可用于面板搜索。
 >
 > ```env
 > RSS_TRANSLATE_ENABLED=true

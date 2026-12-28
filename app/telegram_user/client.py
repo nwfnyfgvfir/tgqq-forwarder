@@ -20,6 +20,10 @@ MessageCallback = Callable[[TelegramForwardMessage], Awaitable[None]]
 TelegramSourceCheck = Callable[[str, int | None], Awaitable[bool]]
 
 
+class TelegramLoginRequired(RuntimeError):
+    """The connection works, but the configured session still needs authorization."""
+
+
 class TelegramUserListener:
     def __init__(
         self,
@@ -68,20 +72,28 @@ class TelegramUserListener:
     def is_connected(self) -> bool:
         return bool(self.client.is_connected())
 
-    async def start(self) -> None:
+    async def start(self, *, receive: bool = True) -> None:
         await self.client.connect()
         if not await self.client.is_user_authorized():
-            raise RuntimeError(
+            raise TelegramLoginRequired(
                 f"Telegram user session for account '{self.account.id}' is not authorized. "
                 f"Run: python -m app.telegram_user.login --account {self.account.id}"
             )
 
-        self.client.add_event_handler(self._handle_new_message, events.NewMessage())
-        self._started = True
-        self.is_authorized = True
         me = await self.client.get_me()
+        if me is None:
+            raise TelegramLoginRequired(f"Telegram account '{self.account.id}' needs login")
+        self.is_authorized = True
         self.account_user_id = getattr(me, "id", None)
         self.account_username = getattr(me, "username", None)
+        if receive:
+            self.start_receiving()
+
+    def start_receiving(self) -> None:
+        if self._started:
+            return
+        self.client.add_event_handler(self._handle_new_message, events.NewMessage())
+        self._started = True
         logger.info(
             "Telegram user listener started account=%s as %s (%s)",
             self.account.id,

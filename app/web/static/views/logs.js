@@ -1,3 +1,4 @@
+import { iconButton } from '../components.js?v=20261214-tide';
 import { emptyState, escapeHtml, formatDate, pageHeader, platformLabel, statusPill, updateNotice } from '../components.js?v=20261214-tide';
 
 const filters = [
@@ -59,15 +60,15 @@ export function updateDeliveryList(container, records, fallback) {
 export function renderLogs() {
   return `
     <div id="logs-view">
-      ${pageHeader('', '转发日志', '', '<button type="button" data-action="logs-refresh">刷新日志</button>')}
-      <section class="panel delivery-panel" aria-label="日志列表">
-        <div class="delivery-tools">
+      ${pageHeader('', '转发日志', '', iconButton('refresh', '刷新日志', 'data-action="logs-refresh"'))}
+      <section class="panel list-panel" aria-label="日志列表">
+        <div class="list-toolbar">
           <div class="filter-panel" role="group" aria-label="日志状态">
             ${filters.map(([status, label]) => `<button type="button" data-action="logs-filter" data-status="${status}" aria-pressed="false">${label}</button>`).join('')}
           </div>
-          <p id="logs-notice" class="action-notice" role="status"></p>
         </div>
         <div class="delivery-list" id="log-results"></div>
+        <p id="logs-notice" class="list-count action-notice" role="status"></p>
       </section>
     </div>
   `;

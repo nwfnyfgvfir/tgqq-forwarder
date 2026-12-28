@@ -1,3 +1,4 @@
+import { actionIcon, iconButton } from '../components.js?v=20261214-tide';
 import { api } from '../api.js?v=20261214-tide';
 import { emptyState, pageHeader, platformLabel, ruleCard, ruleTargetsOf, updateNotice } from '../components.js?v=20261214-tide';
 import { applyRuleChange, navigate, refreshRules, setState, state } from '../state.js?v=20261214-tide';
@@ -10,23 +11,26 @@ const filters = { query: '', status: 'all' };
 export function renderRules() {
   return `
     <div id="rules-view">
-      ${pageHeader('', '规则库', '', '<button type="button" class="primary" data-route="studio">新建规则</button>')}
-      <section class="panel filter-panel rule-filter">
-        <label class="rule-search-label">
-          <input id="rule-search" type="search" aria-label="搜索规则" placeholder="规则名、关键词、来源或目标 ID" autocomplete="off" />
-        </label>
-        <div class="rule-segments" role="group" aria-label="规则状态">
-          <button type="button" data-rule-filter="all">全部</button>
-          <button type="button" data-rule-filter="enabled">启用</button>
-          <button type="button" data-rule-filter="disabled">停用</button>
+      ${pageHeader('', '规则库', '', iconButton('add', '新建规则', 'data-route="studio"'))}
+      <section class="panel list-panel" aria-label="转发规则">
+        <div class="list-toolbar rule-filter">
+          <div class="rule-segments" role="group" aria-label="规则状态">
+            <button type="button" data-rule-filter="all">全部</button>
+            <button type="button" data-rule-filter="enabled">启用</button>
+            <button type="button" data-rule-filter="disabled">停用</button>
+          </div>
+          <label class="rule-search-label">
+            ${actionIcon('search')}
+            <input id="rule-search" type="search" aria-label="搜索规则" placeholder="规则名、关键词、来源或目标 ID" autocomplete="off" />
+          </label>
         </div>
-        <p id="rule-search-count" class="filter-note" role="status"></p>
         <p id="rules-notice" class="action-notice" role="status"></p>
         <p id="rules-error" class="action-notice" role="status"></p>
+        <div class="rule-grid" id="rule-grid"></div>
+        <div id="rule-search-empty" hidden>${emptyState('没有匹配的规则', '试试其他名称、关键词或 ID。')}</div>
+        <div id="rule-list-empty" hidden>${emptyState('还没有规则', '创建一条规则，配置消息来源与投递目标。')}</div>
+        <p id="rule-search-count" class="list-count" role="status"></p>
       </section>
-      <section class="rule-grid" id="rule-grid" aria-label="转发规则"></section>
-      <div id="rule-search-empty" hidden>${emptyState('没有匹配的规则', '试试其他名称、关键词或 ID。')}</div>
-      <div id="rule-list-empty" hidden>${emptyState('还没有规则', '创建一条规则，配置消息来源与投递目标。')}</div>
     </div>
   `;
 }

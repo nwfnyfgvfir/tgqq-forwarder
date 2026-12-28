@@ -1,6 +1,9 @@
+import { iconButton } from '../components.js?v=20261214-tide';
 import { api } from '../api.js?v=20261214-tide';
-import { escapeHtml, pageHeader, platformLabel, ruleTargetsOf, short, updateNotice } from '../components.js?v=20261214-tide';
+import { escapeHtml, pageHeader, platformLabel, ruleTargetsOf, updateNotice } from '../components.js?v=20261214-tide';
 import { applyRuleChange, refreshRules, setState } from '../state.js?v=20261214-tide';
+
+import { bindSessionPicker, sessionPicker } from './session-picker.js?v=20261226';
 
 const DEFAULT_TEMPLATE = '# {source_title_md}\n\n**发送者：{sender_name_md}**\n\n{text}\n\n{footer_note}';
 const TARGET_TYPES_BY_PLATFORM = {
@@ -17,25 +20,45 @@ const TARGET_TYPE_LABELS = {
   chat: '用户账号发送',
   bot: 'Bot 发送',
 };
-// 渲染时由 state.options 填充，供目标行的账号下拉使用。
-let telegramAccountIds = [];
+let accountIds = {};
+
+function sourceOptions(platform, selected) {
+  const platforms = platform ? [platform] : Object.keys(accountIds);
+  return option('', '任意账号', selected || '') + platforms.flatMap(key =>
+    accountIds[key].map(id => option(id, `${platformLabel(key)} · ${id}`, selected, key))
+  ).join('');
+}
+
+function targetOptions(platform, selected) {
+  const ids = accountIds[platform];
+  const primary = platform === 'telegram' ? null : ids[0];
+  return option('', primary && primary !== 'default' ? `默认账号 · ${primary}` : '默认账号', selected || '')
+    + ids.filter(id => id !== primary).map(id =>
+      option(id, `${platformLabel(platform)} · ${id}`, selected)).join('');
+}
+
+function hasAccountChoice(platform, type) {
+  return platform === 'telegram' ? type === 'chat' : accountIds[platform].length > 1;
+}
 
 export function renderRuleStudio(state) {
   const editRule = state.routeParams?.rule || null;
   const sourcePlatform = editRule?.source_platform || '';
-  const weixinAccountId = state.options?.weixin_account_id;
-  telegramAccountIds = state.options?.telegram_account_ids || [];
+  accountIds = {
+    telegram: state.status?.telegram_accounts?.map(a => a.id) || state.options?.telegram_account_ids || [],
+    qq: state.status?.qq_accounts?.map(a => a.account_id) || ['default'],
+    weixin: state.status?.weixin_accounts?.map(a => a.account_id) || [state.options?.weixin_account_id].filter(Boolean),
+  };
   const initialTargets = ruleTargetsOf(editRule);
   return `
-    ${pageHeader('', editRule?.id ? `编辑规则 #${editRule.id}` : '新建规则', '', '<button type="button" data-action="studio-back">返回</button>')}
+    ${pageHeader('', editRule?.id ? `编辑规则 #${editRule.id}` : '新建规则', '', iconButton('close', '关闭规则编辑器', 'data-action="studio-back"'))}
     <form id="rule-form" class="studio-layout" data-edit-id="${editRule?.id || ''}" novalidate>
       <fieldset class="studio-main">
         <details class="panel editor-step" open>
           <summary><b>01</b> 消息来源<span data-step-summary></span></summary>
           <div class="step-block">
-            <p>平台、账号或会话留空时匹配任意来源。</p>
             <label>规则名称<input name="name" required maxlength="120" value="${escapeHtml(editRule?.name || '')}" placeholder="例如：AI 资讯转发" /></label>
-            <div class="grid-2">
+            <div class="grid-2 source-fields">
               <label>来源平台<select name="source_platform">
                 ${option('', '任意平台', sourcePlatform)}
                 ${option('telegram', 'Telegram', sourcePlatform)}
@@ -43,27 +66,17 @@ export function renderRuleStudio(state) {
                 ${option('qq', 'QQ 机器人', sourcePlatform)}
               </select></label>
               <label>监听账号<select name="source_account_id">
-                ${option('', '任意账号', editRule?.source_account_id || '')}
-                ${(state.options?.telegram_account_ids || []).map((item) => option(item, `TG · ${item}`, editRule?.source_account_id || '')).join('')}
-                ${weixinAccountId ? option(weixinAccountId, `微信 · ${weixinAccountId}`, editRule?.source_account_id || '') : ''}
+                ${sourceOptions(sourcePlatform, editRule?.source_account_id)}
               </select></label>
-            </div>
-            <p class="muted" data-qq-account-hint hidden>QQ 消息由当前配置的机器人接收。</p>
-            <div class="grid-2">
-              <label>来源会话 ID<input name="source_chat_id" value="${escapeHtml(editRule?.source_chat_id ?? '')}" placeholder="留空匹配任意会话" /></label>
               <label>会话类型<select name="source_chat_type">
-                ${option('', '任意', editRule?.source_chat_type)}
+                ${option('', '任意类型', editRule?.source_chat_type)}
                 ${option('channel', '频道', editRule?.source_chat_type)}
                 ${option('group', '群组', editRule?.source_chat_type)}
                 ${option('private', '私聊', editRule?.source_chat_type)}
                 ${option('unknown', '未知', editRule?.source_chat_type)}
               </select></label>
             </div>
-            <div class="picker-row" data-source-panel="telegram">
-              <label>Telegram 会话<input id="dialog-query" type="search" enterkeyhint="search" placeholder="输入会话名或 ID" /></label>
-              <button type="button" data-action="search-dialogs">搜索会话</button>
-            </div>
-            <div class="choice-list dialog-results" id="dialog-results" data-source-panel="telegram" aria-live="polite" hidden></div>
+            ${sessionPicker(editRule?.source_chat_id, true)}
             <details class="studio-disclosure" ${editRule?.source_sender_id != null || editRule?.source_sender_is_bot != null ? 'open' : ''}>
               <summary>发送者筛选</summary>
               <div class="grid-2">
@@ -80,34 +93,10 @@ export function renderRuleStudio(state) {
         <details class="panel editor-step" open>
           <summary><b>02</b> 投递目标<span data-step-summary></span></summary>
           <div class="step-block">
-            <p>可添加多个目标，每个目标单独投递和记录结果。</p>
             <div id="target-list" class="target-list">${initialTargets.map(targetRowHtml).join('')}</div>
             <div class="target-toolbar">
               <button type="button" data-action="add-target">＋ 添加目标</button>
             </div>
-            <details class="studio-disclosure">
-              <summary>从会话和联系人选取</summary>
-              <div class="target-sources">
-                <div>
-                  <h3>QQ 缓存目标</h3>
-                  <div class="choice-list horizontal" id="qq-targets">${renderTargets(state.qqTargets || [], initialTargets)}</div>
-                </div>
-                <div>
-                  <h3>微信联系人</h3>
-                  <div class="choice-list horizontal" id="weixin-contacts">${renderWeixinContacts(state.options?.weixin_contacts || [], initialTargets)}</div>
-                  <p class="muted">缺少联系人或凭据已过期时，请让对方先给本微信号发一条消息，再重新打开管理台。</p>
-                </div>
-                <div>
-                  <h3>Telegram 会话</h3>
-                  <div class="picker-row">
-                    <label>会话名或 ID<input id="tg-target-query" type="search" enterkeyhint="search" /></label>
-                    <button type="button" data-action="search-tg-targets">搜索目标</button>
-                  </div>
-                  <div class="choice-list horizontal dialog-results" id="tg-target-results" aria-live="polite" hidden></div>
-                  <p class="muted">Telegram 目标也可填写 chat_id、@用户名或 <code>me</code>（用户账号的收藏夹）。</p>
-                </div>
-              </div>
-            </details>
           </div>
         </details>
         <details class="panel editor-step" open>
@@ -183,13 +172,19 @@ export function bindRuleStudio(root, navigate, onSaved) {
   const previewOutput = form.querySelector('#preview-output');
   const notice = form.querySelector('#rule-form-notice');
   let busy = false;
-  const resetSourceSearch = bindDialogSearch(form, {
-    input: '#dialog-query', action: 'search-dialogs', results: '#dialog-results',
-    limit: 80, getAccount: () => form.elements.source_account_id.value, renderChoice: renderDialogChoice,
-  });
-  const resetTargetSearch = bindDialogSearch(form, {
-    input: '#tg-target-query', action: 'search-tg-targets', results: '#tg-target-results',
-    limit: 40, renderChoice: renderTelegramChoice,
+  syncPlatformPanels(form);
+  const fields = form.elements;
+  const resetSource = bindSessionPicker(form, () => ({
+    platform: fields.source_platform.value || fields.source_account_id.selectedOptions[0]?.dataset.platform,
+    account: fields.source_account_id.value,
+    chatType: fields.source_chat_type.value,
+  }), item => {
+    if (!item) return;
+    if (!fields.name.value.trim()) fields.name.value = item.name.slice(0, 120);
+    fields.source_platform.value = item.platform;
+    fields.source_chat_type.value = item.type;
+    syncPlatformPanels(form);
+    if (item.account) fields.source_account_id.value = item.account;
   });
 
   const setBusy = (action) => {
@@ -203,16 +198,21 @@ export function bindRuleStudio(root, navigate, onSaved) {
     previewButton.textContent = action === 'preview' ? '正在预览…' : '生成预览';
   };
 
-  syncPlatformPanels(form);
   syncMatchMode(form);
-  form.querySelectorAll('[data-target-row]').forEach(syncTargetRow);
+  form.querySelectorAll('[data-target-row]').forEach(bindTargetRow);
   form.addEventListener('change', (event) => {
-    if (event.target.name === 'source_platform') syncPlatformPanels(form);
-    if (event.target.name === 'source_platform' || event.target.name === 'source_account_id') resetSourceSearch();
-    if (event.target.name === 'match_mode') syncMatchMode(form);
-    if (['platform', 'target_type'].includes(event.target.dataset.field)) {
-      syncTargetRow(event.target.closest('[data-target-row]'));
+    const name = event.target.name;
+    if (name === 'source_account_id' && event.target.value && !fields.source_platform.value) {
+      fields.source_platform.value = event.target.selectedOptions[0].dataset.platform;
+      syncPlatformPanels(form);
     }
+    if (name === 'source_platform') {
+      fields.source_account_id.value = '';
+      syncPlatformPanels(form);
+    }
+    if (name === 'source_platform' || name === 'source_account_id') resetSource();
+    if (name === 'source_chat_type') resetSource(false);
+    if (name === 'match_mode') syncMatchMode(form);
   });
   updateStepSummaries(form);
   let previewGenerated = false;
@@ -224,46 +224,17 @@ export function bindRuleStudio(root, navigate, onSaved) {
       previewGenerated = false;
     }
   };
-  form.addEventListener('input', markChanged);
+  form.addEventListener('input', event => {
+    if (event.target.type !== 'search') markChanged();
+  });
   form.addEventListener('change', markChanged);
 
   form.addEventListener('click', async (event) => {
     const target = buttonFromEvent(event, form);
     if (!target || busy) return;
     // Buttons that populate fields programmatically don't dispatch input events.
-    if (target.matches('[data-dialog-id], [data-tg-target-id], [data-weixin-user], [data-target-id], [data-action="add-target"], [data-action="remove-target"], [data-action="insert-var"]')) {
-      queueMicrotask(markChanged);
-    }
-    if (target.matches('#dialog-results button[data-dialog-id]')) {
-      selectDialog(target, form);
-      resetSourceSearch();
-      form.elements.source_chat_id.focus();
-      return;
-    }
-    if (target.dataset.tgTargetId) {
-      addTargetRow(form, {
-        platform: 'telegram',
-        target_type: 'chat',
-        target_id: target.dataset.tgTargetId,
-        account_id: target.dataset.tgAccount || '',
-      });
-      resetTargetSearch();
-      form.querySelector('[data-action="search-tg-targets"]').focus();
-      return;
-    }
-    if (target.dataset.weixinUser) {
-      addTargetRow(form, { platform: 'weixin', target_type: 'friend', target_id: target.dataset.weixinUser });
-    }
-    if (target.dataset.targetId) {
-      addTargetRow(form, {
-        platform: 'qq',
-        target_type: target.dataset.targetType || 'group',
-        target_id: target.dataset.targetId,
-        guild_id: target.dataset.guildId || '',
-        channel_id: target.dataset.channelId || '',
-      });
-    }
-    if (target.dataset.action === 'add-target') addTargetRow(form, {});
+    if (['add-target', 'remove-target', 'insert-var'].includes(target.dataset.action)) queueMicrotask(markChanged);
+    if (target.dataset.action === 'add-target') addTargetRow(form);
     if (target.dataset.action === 'remove-target') {
       target.closest('[data-target-row]')?.remove();
       form.querySelector('[data-action="add-target"]').focus();
@@ -320,37 +291,6 @@ export function bindRuleStudio(root, navigate, onSaved) {
   });
 }
 
-function bindDialogSearch(form, { input, action, results, limit, getAccount = () => '', renderChoice }) {
-  const query = form.querySelector(input);
-  const button = form.querySelector(`[data-action="${action}"]`);
-  const container = form.querySelector(results);
-  let sequence = 0;
-  const reset = () => {
-    sequence += 1;
-    container.replaceChildren();
-    container.hidden = true;
-  };
-  query.addEventListener('input', reset);
-  query.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' || event.isComposing) return;
-    event.preventDefault();
-    if (!event.repeat) button.click();
-  });
-  button.addEventListener('click', async () => {
-    const request = ++sequence;
-    container.hidden = false;
-    container.textContent = '正在搜索…';
-    try {
-      const items = await api.dialogs(query.value.trim(), limit, getAccount());
-      if (request !== sequence) return;
-      container.innerHTML = items.length ? items.map(renderChoice).join('') : '<span class="muted">没有匹配的会话</span>';
-    } catch (error) {
-      if (request === sequence) container.textContent = `搜索失败：${error.message}`;
-    }
-  });
-  return reset;
-}
-
 function syncMatchMode(form) {
   const mode = form.elements.match_mode.value;
   for (const group of form.querySelectorAll('[data-match-mode]')) {
@@ -381,8 +321,8 @@ function validatedPayload(form, notice, requireTarget) {
     return null;
   }
   if (requireTarget && !payload.targets.length) {
-    updateNotice(notice, { text: '请填写至少一个目标 ID。', error: true });
-    const firstTarget = form.querySelector('[data-field="target_id"]') || form.querySelector('[data-action="add-target"]');
+    updateNotice(notice, { text: '请至少选择一个接收会话。', error: true });
+    const firstTarget = form.querySelector('.target-row .picker-trigger:not([hidden]), .target-row [data-field="target_id"]:not([hidden])') || form.querySelector('[data-action="add-target"]');
     revealField(firstTarget);
     firstTarget.focus();
     return null;
@@ -390,8 +330,8 @@ function validatedPayload(form, notice, requireTarget) {
   return payload;
 }
 
-function option(value, label, selected) {
-  return `<option value="${escapeHtml(value)}" ${String(selected ?? '') === String(value) ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+function option(value, label, selected, platform) {
+  return `<option value="${escapeHtml(value)}" ${platform ? `data-platform="${platform}"` : ''} ${String(selected ?? '') === String(value) ? 'selected' : ''}>${escapeHtml(label)}</option>`;
 }
 
 function boolToSelect(value) {
@@ -410,13 +350,6 @@ function buttonFromEvent(event, scope) {
   return null;
 }
 
-function setFormValue(form, name, value) {
-  const control = form.elements.namedItem(name);
-  if (control && 'value' in control) {
-    control.value = value;
-  }
-}
-
 function platformOf(target) {
   if (target?.platform === 'weixin') return 'weixin';
   if (target?.platform === 'telegram') return 'telegram';
@@ -428,7 +361,7 @@ function targetRowHtml(target) {
   const types = TARGET_TYPES_BY_PLATFORM[platform] || ['group'];
   const type = types.includes(target.target_type) ? target.target_type : types[0];
   const showExtras = platform === 'qq' && (type === 'channel' || type === 'dms');
-  const showAccount = platform === 'telegram' && type === 'chat';
+  const showAccount = hasAccountChoice(platform, type);
   return `
     <div class="target-row" data-target-row>
       <label>目标平台<select data-field="platform">
@@ -439,15 +372,14 @@ function targetRowHtml(target) {
       <label>目标类型<select data-field="target_type">
         ${types.map((item) => option(item, TARGET_TYPE_LABELS[item] || item, type)).join('')}
       </select></label>
-      <label class="switch-line target-enabled"><input type="checkbox" data-field="enabled" ${target.enabled === false ? '' : 'checked'} /> 启用</label>
-      <label class="target-field-wide">目标 ID<input data-field="target_id" maxlength="128" value="${escapeHtml(target.target_id || '')}" /></label>
       <label class="target-field-wide" ${showAccount ? '' : 'hidden'}>发送账号<select data-field="account_id">
-        ${option('', '默认账号', target.account_id || '')}
-        ${telegramAccountIds.map((item) => option(item, `TG · ${item}`, target.account_id || '')).join('')}
+        ${targetOptions(platform, target.account_id)}
       </select></label>
+      ${sessionPicker(target.target_id)}
       <label ${showExtras ? '' : 'hidden'}>Guild ID（可选）<input data-field="guild_id" value="${escapeHtml(target.guild_id || '')}" /></label>
       <label ${showExtras ? '' : 'hidden'}>Channel ID（可选）<input data-field="channel_id" value="${escapeHtml(target.channel_id || '')}" /></label>
-      <button type="button" class="danger target-remove" data-action="remove-target">移除目标</button>
+      <label class="switch-line target-enabled"><input type="checkbox" data-field="enabled" ${target.enabled === false ? '' : 'checked'} /> 启用</label>
+      ${iconButton('close', '移除目标', 'data-action="remove-target"')}
     </div>
   `;
 }
@@ -476,104 +408,55 @@ function syncTargetRow(row) {
     input.closest('label').hidden = !showExtras;
     if (!showExtras) input.value = '';
   }
-  const showAccount = platform === 'telegram' && type === 'chat';
+  const showAccount = hasAccountChoice(platform, type);
   if (accountSelect) {
+    if (accountSelect.dataset.platform !== platform) {
+      const selected = accountSelect.dataset.platform ? '' : accountSelect.value;
+      accountSelect.innerHTML = targetOptions(platform, selected);
+      accountSelect.dataset.platform = platform;
+    }
     accountSelect.closest('label').hidden = !showAccount;
     if (!showAccount) accountSelect.value = '';
   }
 }
 
-function addTargetRow(form, target) {
-  const list = form.querySelector('#target-list');
-  if (!list) return;
-  const platform = platformOf(target);
-  const types = TARGET_TYPES_BY_PLATFORM[platform] || ['group'];
-  const candidate = {
-    platform,
-    target_type: types.includes(target.target_type) ? target.target_type : types[0],
-    target_id: target.target_id || '',
-    guild_id: target.guild_id || '',
-    channel_id: target.channel_id || '',
-    account_id: target.account_id || '',
-    enabled: true,
-  };
-  const rows = Array.from(list.querySelectorAll('[data-target-row]'));
-  const isEmptyRow = (row) => !(row.querySelector('[data-field="target_id"]')?.value.trim() || '');
-  if (!candidate.target_id) {
-    // 「添加目标」时先复用唯一一个空行，避免堆出一串空行。
-    const blank = rows.length === 1 && isEmptyRow(rows[0]) ? rows[0] : null;
-    if (blank) {
-      blank.querySelector('[data-field="target_id"]')?.focus();
-      return;
-    }
-  }
-  if (candidate.target_id) {
-    const exists = rows.some((row) => {
-      const rowPlatform = row.querySelector('[data-field="platform"]')?.value || 'qq';
-      const id = row.querySelector('[data-field="target_id"]')?.value.trim() || '';
-      const account = row.querySelector('[data-field="account_id"]')?.value.trim() || '';
-      return rowPlatform === candidate.platform
-        && id === candidate.target_id
-        && account === (candidate.account_id || '');
-    });
-    if (exists) return;
-  }
-  list.insertAdjacentHTML('beforeend', targetRowHtml(candidate));
-  const row = list.lastElementChild;
+function bindTargetRow(row) {
   syncTargetRow(row);
-  if (!candidate.target_id) row?.querySelector('[data-field="target_id"]')?.focus();
+  const field = name => row.querySelector(`[data-field="${name}"]`);
+  const reset = bindSessionPicker(row, () => ({
+    platform: field('platform').value,
+    targetType: field('target_type').value,
+    account: field('account_id').value,
+  }), item => {
+    if (item?.account && field('target_type').value === 'chat') field('account_id').value = item.account;
+  });
+  row.addEventListener('change', event => {
+    if (!['platform', 'target_type', 'account_id'].includes(event.target.dataset.field)) return;
+    field('guild_id').value = '';
+    field('channel_id').value = '';
+    syncTargetRow(row);
+    reset();
+  });
 }
 
-function renderTargets(targets, currentTargets) {
-  if (!targets.length) return '<span class="muted">还没有缓存到 QQ 目标。</span>';
-  const selected = new Set((currentTargets || []).filter((item) => item.platform !== 'weixin').map((item) => item.target_id));
-  return targets.slice(0, 24).map((target) => `
-    <button type="button" class="choice-card ${selected.has(target.target_id) ? 'selected' : ''}" data-target-type="${escapeHtml(target.target_type)}" data-target-id="${escapeHtml(target.target_id)}">
-      <strong>${escapeHtml(target.target_type)}</strong>
-      <code>${escapeHtml(short(target.target_id, 24))}</code>
-      <span>${escapeHtml(target.display_name || target.last_message_id || '-')}</span>
-    </button>
-  `).join('');
-}
-
-function weixinTokenLabel(contact) {
-  if (contact.token_stale) return 'token 已失效 · 让对方发条消息';
-  if (!contact.has_context_token) return '待对方发消息';
-  if (!contact.token_updated_at) return '可发送';
-  const minutes = Math.max(0, Math.round((Date.now() / 1000 - contact.token_updated_at) / 60));
-  if (minutes < 60) return `可发送 · ${minutes} 分钟前刷新`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return `可发送 · ${hours} 小时前刷新`;
-  return `可发送 · ${Math.round(hours / 24)} 天前刷新`;
-}
-
-function renderWeixinContacts(contacts, currentTargets) {
-  if (!contacts.length) return '<span class="muted">还没有微信联系人。</span>';
-  const selected = new Set((currentTargets || []).filter((item) => item.platform === 'weixin').map((item) => item.target_id));
-  return contacts.slice(0, 24).map((contact) => `
-    <button type="button" class="choice-card ${selected.has(contact.user_id) ? 'selected' : ''}" data-weixin-user="${escapeHtml(contact.user_id)}">
-      <strong class="${contact.token_stale ? 'muted' : ''}">${escapeHtml(weixinTokenLabel(contact))}</strong>
-      <code>${escapeHtml(short(contact.user_id, 24))}</code>
-      <span>${escapeHtml(contact.name || contact.user_id)}</span>
-    </button>
-  `).join('');
+function addTargetRow(form) {
+  const list = form.querySelector('#target-list');
+  let row = Array.from(list.children).find(item => !item.querySelector('[data-field="target_id"]').value.trim());
+  if (!row) {
+    list.insertAdjacentHTML('beforeend', targetRowHtml({}));
+    row = list.lastElementChild;
+    bindTargetRow(row);
+  }
+  row.querySelector('.picker-trigger:not([hidden]), [data-field="target_id"]:not([hidden])').focus();
 }
 
 function syncPlatformPanels(form) {
-  const source = form.elements.source_platform?.value || '';
-  form.querySelectorAll('[data-source-panel]').forEach((panel) => {
-    panel.hidden = Boolean(source) && panel.dataset.sourcePanel !== source;
-  });
-  // QQ 来源只有一个机器人实例，没有账号维度：账号下拉禁用并清空，
-  // 避免选到一个永远匹配不上 QQ 消息的账号。
-  const isQQ = source === 'qq';
-  const accountSelect = form.elements.source_account_id;
-  if (accountSelect) {
-    accountSelect.disabled = isQQ;
-    if (isQQ) accountSelect.value = '';
+  const { source_platform: platform, source_account_id: account, source_chat_type: type } = form.elements;
+  account.innerHTML = sourceOptions(platform.value, account.value);
+  for (const entry of type.options) {
+    entry.hidden = entry.disabled = Boolean(entry.value && platform.value === 'weixin' && entry.value !== 'private');
   }
-  const hint = form.querySelector('[data-qq-account-hint]');
-  if (hint) hint.hidden = !isQQ;
+  if (type.selectedOptions[0]?.disabled) type.value = '';
 }
 
 function targetsFromForm(form) {
@@ -589,41 +472,10 @@ function targetsFromForm(form) {
       target_id: field('target_id')?.value.trim() || '',
       guild_id: isWeixin || isTelegram ? null : (field('guild_id')?.value.trim() || null),
       channel_id: isWeixin || isTelegram ? null : (field('channel_id')?.value.trim() || null),
-      account_id: isTelegram && type === 'chat' ? (field('account_id')?.value.trim() || null) : null,
+      account_id: isTelegram && type !== 'chat' ? null : field('account_id')?.value.trim() || null,
       enabled: field('enabled') ? field('enabled').checked : true,
     };
   }).filter((item) => item.target_id);
-}
-
-function renderDialogChoice(item) {
-  return `
-    <button type="button" class="choice-card" data-dialog-id="${escapeHtml(item.id)}" data-dialog-type="${escapeHtml(item.type)}" data-dialog-name="${escapeHtml(item.name)}" data-dialog-account="${escapeHtml(item.account_id || '')}">
-      <strong>${escapeHtml(item.type)}</strong>
-      <code>${escapeHtml(item.id)}</code>
-      <span>${escapeHtml(item.name)}${item.account_id ? ` · ${escapeHtml(item.account_id)}` : ''}</span>
-    </button>
-  `;
-}
-
-function renderTelegramChoice(item) {
-  return `
-    <button type="button" class="choice-card" data-tg-target-id="${escapeHtml(item.id)}" data-tg-account="${escapeHtml(item.account_id || '')}">
-      <strong>${escapeHtml(item.type)}</strong>
-      <code>${escapeHtml(item.id)}</code>
-      <span>${escapeHtml(item.name)}${item.account_id ? ` · ${escapeHtml(item.account_id)}` : ''}</span>
-    </button>
-  `;
-}
-
-function selectDialog(button, form) {
-  if (!form.elements.name.value.trim()) setFormValue(form, 'name', (button.dataset.dialogName || '').slice(0, 120));
-  setFormValue(form, 'source_platform', 'telegram');
-  setFormValue(form, 'source_chat_id', button.dataset.dialogId || '');
-  setFormValue(form, 'source_chat_type', button.dataset.dialogType || '');
-  if (button.dataset.dialogAccount) {
-    setFormValue(form, 'source_account_id', button.dataset.dialogAccount);
-  }
-  syncPlatformPanels(form);
 }
 
 function payloadFromForm(form) {

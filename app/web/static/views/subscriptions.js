@@ -1,5 +1,5 @@
 import { api } from '../api.js?v=20261214-tide';
-import { escapeHtml, formatDate, ruleTargetsOf, statusPill } from '../components.js?v=20261214-tide';
+import { emptyState, escapeHtml, formatDate, ruleTargetsOf, statusPill } from '../components.js?v=20261214-tide';
 import { refreshRules, refreshSubscriptions, state } from '../state.js?v=20261214-tide';
 
 const DEFAULT_TEMPLATE = '━━━━━━━━━━━━━━\n📡 {subscription_name}\n🕒 {published_at}\n\n# {title}\n\n{summary}\n\n┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n🌐 译文\n{translation}\n\n🔗 {link}';
@@ -211,7 +211,7 @@ function detail(sub,canQueue,retry) {
         </details>
       </div>
       <div class="sub-history">
-        <div class="sub-title"><h3>条目历史</h3>${command('refresh-history','刷新历史','refresh','sub-link')}</div>
+        <div class="sub-title"><h3>条目历史</h3>${command('refresh-history','刷新历史','refresh','sub-link sub-mini')}</div>
         <div id="rss-history-slot">${historyHtml()}</div>
       </div>
     </div>
@@ -242,10 +242,10 @@ function historyHtml() {
 
 function listBody(visible, current) {
   if (visible.length) return visible.map(sub => card(sub,current)).join('');
-  if (current.rssSubscriptions.length) return `<div class="sub-empty">没有符合条件的订阅${command('clear','清除筛选','','sub-link')}</div>`;
+  if (current.rssSubscriptions.length) return emptyState('没有符合条件的订阅', '试试其他关键词或订阅状态。', command('clear','清除筛选','','sub-link'));
   if (current.rssLoading) return '<p class="sub-empty" role="status">正在加载 RSS 订阅…</p>';
   if (current.rssSubscriptionsError) return '<p class="sub-empty">请刷新列表重试。</p>';
-  return `<div class="sub-empty">还没有 RSS 订阅。首次默认只建立基线，不发送旧文章。${command('new','添加第一个订阅','','sub-link')}</div>`;
+  return emptyState('还没有 RSS 订阅', '默认从下一篇新文章开始推送。', command('new','添加第一个订阅','','sub-link'));
 }
 
 function dropHistory() {
@@ -321,9 +321,8 @@ export function renderSubscriptions(current) {
   return `<div id="subscriptions-view" class="subscriptions-view" ${ui.history ? 'data-detail' : ''}>
     <header class="sub-top">
       <div class="sub-actions"><h1>RSS 订阅</h1><button type="button" class="sub-link" data-rss-action="help" title="发布与 QQ 转发说明"><span id="rss-service">${statusText(current)}</span>${icon('info')}</button></div>
-      <div class="sub-actions">${command('refresh','刷新列表','refresh','sub-btn sub-mini')}${command('new','新增订阅','plus','sub-btn sub-primary')}</div>
+      <div class="sub-actions">${command('refresh','刷新列表','refresh','sub-btn sub-mini')}${command('new','新增订阅','plus','sub-btn sub-mini')}</div>
     </header>
-    <div id="rss-status" role="status">${warnings(current)}</div>
     <p id="rss-page-notice" class="${ui.noticeError?'rss-error-text':'muted'}" role="status" tabindex="-1">${escapeHtml(ui.notice)}</p>
     <section class="sub-sources sub-surface" aria-label="订阅源列表">
       <div class="sub-tools" ${ui.filters.searching || ui.filters.query ? 'data-search' : ''}>
@@ -350,7 +349,8 @@ export function updateSubscriptions(root, current, patch = {}) {
   const view = subscriptionView(root);
   if (!view) return;
   view.querySelector('#rss-service').innerHTML = statusText(current);
-  view.querySelector('#rss-status').innerHTML = warnings(current);
+  const details = view.querySelector('#rss-status');
+  if (details) details.innerHTML = warnings(current);
   const refresh = view.querySelector('[data-rss-action="refresh"]');
   refresh.disabled = current.rssLoading;
   refresh.setAttribute('aria-label',current.rssLoading?'正在刷新':'刷新列表');
@@ -449,11 +449,11 @@ function previewHtml() {
 }
 
 function editor(current) {
-  if (ui.editorLoading) return '<section class="panel" role="status">正在读取完整订阅配置… <button type="button" data-rss-action="cancel" class="sub-btn">取消</button></section>';
+  if (ui.editorLoading) return `<section class="panel sub-between" role="status">正在读取完整订阅配置… ${command('cancel','关闭编辑器','close','sub-btn sub-mini')}</section>`;
   if (!ui.draft) return '';
   const draft = ui.draft;
   return `<section class="rss-editor" aria-labelledby="rss-editor-title">
-    <div class="sub-modal-head sub-between"><h2 id="rss-editor-title">${ui.editId === null ? '新建订阅' : `编辑订阅 #${escapeHtml(ui.editId)}`}</h2><button type="button" data-rss-action="cancel" class="sub-btn" ${ui.formBusy ? 'disabled' : ''}>取消</button></div>
+    <div class="sub-modal-head sub-between"><h2 id="rss-editor-title">${ui.editId === null ? '新建订阅' : `编辑订阅 #${escapeHtml(ui.editId)}`}</h2>${command('cancel','关闭编辑器','close','sub-btn sub-mini',ui.formBusy ? 'disabled' : '')}</div>
     <form id="rss-form" novalidate aria-busy="${Boolean(ui.formBusy)}">
       <fieldset class="sub-modal-body" ${ui.formBusy ? 'disabled' : ''}>
         <div class="grid-2">
@@ -465,8 +465,8 @@ function editor(current) {
         <div class="rss-target-block">
           <label for="rss-chat-id">Telegram 目标频道（必填）<input id="rss-chat-id" name="tg_chat_id" required value="${escapeHtml(draft.tg_chat_id)}" aria-describedby="rss-target-help rss-target-change" placeholder="输入 ID、@用户名或频道名称" /></label>
           <div class="rss-channel-picker">
-            <label for="rss-listener-account">监听账号<select id="rss-listener-account" name="listener_account">${option('', '任意监听账号', draft.listener_account)}${(current.options?.telegram_account_ids || []).map((account) => option(account, account, draft.listener_account)).join('')}</select></label>
-            <button type="button" class="sub-btn" data-rss-action="search">搜索频道</button>
+            <label for="rss-listener-account">监听账号<select id="rss-listener-account" name="listener_account">${option('', '任意监听账号', draft.listener_account)}${(current.status?.telegram_accounts?.map(item => item.id) || current.options?.telegram_account_ids || []).map((account) => option(account, account, draft.listener_account)).join('')}</select></label>
+            ${command('search','搜索频道','search','sub-btn sub-mini')}
           </div>
           <div id="rss-dialog-results" class="choice-list" role="status"></div>
           <p id="rss-target-help" class="muted"></p>
@@ -619,7 +619,7 @@ function bindForm(form, view) {
       form.querySelector('#rss-dialog-results').replaceChildren();
       const button = form.querySelector('[data-rss-action="search"]');
       button.disabled = false;
-      button.textContent = '搜索频道';
+      button.setAttribute('aria-label', '搜索频道');
     }
     ['name', 'feed_url', 'tg_chat_id'].forEach((name) => form.elements[name].setCustomValidity(''));
     updateFormHints(form);
@@ -691,7 +691,7 @@ async function searchDialogs(view) {
   const container = form.querySelector('#rss-dialog-results');
   const button = form.querySelector('[data-rss-action="search"]');
   button.disabled = true;
-  button.textContent = '正在搜索…';
+  button.setAttribute('aria-label', '正在搜索…');
   container.textContent = '正在搜索监听账号可见频道…';
   try {
     const items = await api.dialogs(ui.draft.tg_chat_id.trim(), 80, ui.draft.listener_account);
@@ -703,7 +703,7 @@ async function searchDialogs(view) {
   } finally {
     if (seq === ui.searchSeq) {
       button.disabled = false;
-      button.textContent = '搜索频道';
+      button.setAttribute('aria-label', '搜索频道');
     }
   }
 }
@@ -803,7 +803,7 @@ async function openStudio(view,sub,ruleId,navigate) {
     const chat = String(sub.tg_chat_id);
     if (!isChannel(chat)) return;
     const hint = ui.listenerHints.get(String(sub.id));
-    const account = hint?.channel === chat && state.options?.telegram_account_ids?.includes(hint.account) ? hint.account : null;
+    const account = hint?.channel === chat && (state.status?.telegram_accounts?.map(item => item.id) || state.options?.telegram_account_ids)?.includes(hint.account) ? hint.account : null;
     rule = { source_platform:'telegram', source_account_id:account, source_chat_id:chat,
       source_chat_type:'channel', source_sender_is_bot:null, match_mode:'all',
       message_template:'{text}', name:`RSS ${sub.name}`.slice(0,120) };
@@ -919,7 +919,7 @@ async function runAction(view, subscription, action) {
 function showHelp(view) {
   const status = state.rssStatus;
   const counts = status ? `<p>已发送 ${Number(status.sent_count ?? 0)} · 待发送 ${Number(status.pending_count ?? 0)} · 失败 ${Number(status.failed_count ?? 0)}</p>` : '';
-  commands(view,'RSS 发布与 QQ 转发',`${counts}
+  commands(view,'RSS 发布与 QQ 转发',`<div id="rss-status" role="status">${warnings(state)}</div>${counts}
     <p>发布 Bot 需要频道管理员发言权限。未单独配置 RSS_BOT_TOKEN 时默认使用管理 Bot。</p>
     <p>转发到 QQ 需要监听账号加入频道，规则来源使用数字频道 ID。发送者不要限制为真人，再选择对应的 QQ 目标。</p>
     <p>筛选栏统计订阅源数。立即检查与重试只提交任务，不代表消息已送达。</p>`);

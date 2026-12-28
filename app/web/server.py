@@ -30,6 +30,8 @@ class MiniAppServer:
         rss_worker=None,
         weixin_service=None,
         restart_callback=None,
+        qq_sender=None,
+        channels=None,
     ) -> None:
         self.settings = settings
         self.app = create_mini_app(
@@ -43,6 +45,8 @@ class MiniAppServer:
             rss_worker=rss_worker,
             weixin_service=weixin_service,
             restart_callback=restart_callback,
+            qq_sender=qq_sender,
+            channels=channels,
         )
         self.server: _EmbeddedUvicornServer | None = None
         self._task: asyncio.Task | None = None

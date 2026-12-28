@@ -1,7 +1,12 @@
 import { renderThemeSettings } from '../themes.js?v=20261214-tide';
+import { actionIcon, iconButton, platformIcon } from '../components.js?v=20261214-tide';
+import { accountField, selectedStatus, selection, updateAccountTabs } from './channel-accounts.js';
 import { api } from '../api.js?v=20261214-tide';
 import { channelStatuses, escapeHtml, pageHeader, statusPill, updateNotice } from '../components.js?v=20261214-tide';
 import { refreshStatus, state } from '../state.js?v=20261214-tide';
+import { bindTelegramLogin, updateTelegramAccounts } from './telegram-login.js?v=20261226';
+import { bindRuntimeSettings, runtimeEntry } from './runtime-settings.js';
+import { bindQQConfig } from './qq-config.js?v=20261226';
 
 let loginPollTimer = null;
 let weixinBusy = false;
@@ -13,74 +18,110 @@ let backupMessage = '';
 let backupError = false;
 let backupStatusLoading = false;
 
+const icons = {
+  archive: 'M3 4h18v5H3z M5 9v11h14V9 M10 13h4',
+  download: 'M12 3v12m-5-5 5 5 5-5 M4 15v5h16v-5',
+  restore: 'M3 4v6h6 M3 10a9 9 0 1 1 2 8 M12 7v5l3 2',
+  pulse: 'M2 12h5l3-8 4 16 3-8h5',
+  lock: 'M5 10h14v11H5z M8 10V7a4 4 0 1 1 8 0v3 M12 14v3',
+};
+
+function icon(name) {
+  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
+}
+
 export function renderSystem(state) {
   const status = state.status || {};
   const user = state.me?.user;
   return `
-    ${pageHeader('SYSTEM NODE', '系统与部署', '管理运行状态、完整备份与还原。')}
+    ${pageHeader('', '系统设置', '', iconButton('refresh', '刷新状态', 'id="system-refresh"'))}
     <p id="system-status-error" class="action-notice" role="status"></p>
-    ${renderThemeSettings()}
-    <section class="two-column" aria-label="通道详情">
-      <article id="telegram-panel" class="panel system-platform" tabindex="-1" aria-labelledby="telegram-heading">
-        <div class="panel-head"><h2 id="telegram-heading">Telegram</h2><div id="telegram-status"></div></div>
-        <dl class="kv">
-          <dt>监听账号</dt><dd id="telegram-accounts"></dd>
-          <dt>跨账号去重</dt><dd id="telegram-dedupe"></dd>
-        </dl>
-      </article>
-      <article id="qq-panel" class="panel system-platform" tabindex="-1" aria-labelledby="qq-heading">
-        <div class="panel-head"><h2 id="qq-heading">QQ 机器人</h2><div id="qq-status"></div></div>
-        <dl class="kv">
-          <dt>机器人</dt><dd id="qq-enabled"></dd>
-          <dt>WebSocket</dt><dd id="qq-socket"></dd>
-        </dl>
-      </article>
-    </section>
-    <section class="panel system-platform" id="weixin-panel" tabindex="-1" aria-label="个人微信">${renderWeixinPanel(status.weixin)}</section>
-    ${renderBackupPanel()}
-    <section class="two-column">
-      <article class="panel">
-        <div class="panel-head"><h2>Mini App</h2><div id="mini-app-status"></div></div>
-        <dl class="kv">
-          <dt>公开 URL</dt><dd id="mini-app-url"></dd>
-          <dt>当前管理员</dt><dd>${escapeHtml(user ? `${user.display_name} (${user.id})` : '-')}</dd>
-          <dt>鉴权方式</dt><dd>Telegram WebApp initData HMAC + 管理员白名单</dd>
-        </dl>
-      </article>
-      <article class="panel">
-        <div class="panel-head"><h2>部署检查</h2></div>
-        <ol class="deploy-list">
-          <li>公网域名必须启用 HTTPS，Telegram 客户端不会接受普通 HTTP。</li>
-          <li>反向代理转发到容器内 <code>MINI_APP_PORT</code>。</li>
-          <li>BotFather 配置 Menu Button 或通过管理 Bot 的按钮打开。</li>
-          <li>非 <code>ADMIN_TELEGRAM_USER_IDS</code> 用户即使打开页面也无法调用 API。</li>
-        </ol>
-      </article>
-    </section>
-    <details class="panel">
-      <summary>API 读数</summary>
-      <pre class="json-dump" id="system-status-dump"></pre>
+    <div class="system-grid">
+      <section class="system-stack" aria-label="账号与通道">
+        ${runtimeEntry()}
+        <article id="telegram-panel" class="panel system-platform" tabindex="-1" aria-labelledby="telegram-heading">
+          <div class="panel-head"><h2 id="telegram-heading">${platformIcon('telegram')}Telegram 账号</h2><div class="account-tools">
+            <div id="telegram-status"></div>${iconButton('addAccount', '添加 Telegram 账号', 'id="telegram-add"')}</div></div>
+          <div id="telegram-accounts"></div>
+          <p id="telegram-notice" class="action-notice" role="status"></p>
+          <div class="telegram-footer">跨账号去重 <strong id="telegram-dedupe"></strong></div>
+        </article>
+        <article id="qq-panel" class="panel system-platform" tabindex="-1" aria-labelledby="qq-heading">
+          <div class="panel-head"><h2 id="qq-heading">${platformIcon('qq')}QQ 机器人</h2><div class="account-tools">
+            <button type="button" role="switch" aria-label="启用 QQ 机器人" aria-checked="false"
+              id="qq-switch" class="channel-switch" disabled>启用<span></span></button>
+            ${iconButton('addAccount', '添加 QQ 机器人', 'id="qq-add"')}
+          </div></div>
+          <div class="account-tabs" id="qq-tabs" role="group" aria-label="选择 QQ 机器人" hidden></div>
+          <div class="qq-info">
+            <div><span>AppID</span><strong id="qq-appid"></strong></div>
+            <div><span>WebSocket</span><div id="qq-status"></div></div>
+            ${iconButton('edit', '配置机器人', 'id="qq-configure"')}
+          </div>
+          <p id="qq-notice" class="action-notice" role="status"></p>
+        </article>
+        <article class="panel system-platform" id="weixin-panel" tabindex="-1" aria-label="个人微信">${renderWeixinPanel(selectedStatus(status).weixin)}</article>
+      </section>
+      <section class="system-stack" aria-label="管理台偏好与部署">
+        ${renderThemeSettings()}
+        <article class="panel">
+          <div class="panel-head"><h2>Mini App</h2><div id="mini-app-status"></div></div>
+          <dl class="kv">
+            <dt>当前管理员</dt><dd>${escapeHtml(user ? `${user.display_name} (${user.id})` : '-')}</dd>
+            <dt>公开地址</dt><dd id="mini-app-url"></dd>
+            <dt>鉴权方式</dt><dd>Telegram 签名与管理员白名单</dd>
+          </dl>
+        </article>
+        ${renderBackupPanel()}
+      </section>
+    </div>
+    <details class="panel system-api">
+      <summary>${icon('pulse')} API 运行状态<span id="system-health"></span></summary>
+      <div id="system-metrics"></div>
+      <details class="system-raw">
+        <summary>查看原始 JSON</summary>
+        <p class="muted">QQ WebSocket · <code id="qq-socket"></code></p>
+        <pre class="json-dump" id="system-status-dump" tabindex="0"></pre>
+      </details>
     </details>
+    <dialog id="telegram-login" class="system-dialog" aria-labelledby="telegram-login-title"></dialog>
+    <dialog id="weixin-add-dialog" class="system-dialog" aria-labelledby="weixin-add-title">
+      <form><header><h2 id="weixin-add-title">添加微信账号</h2>
+        ${iconButton('close', '关闭', 'data-dialog-cancel')}</header>
+        <div class="dialog-body">${accountField()}
+          <p class="action-notice action-error" role="alert"></p>
+          <div class="tg-login-actions"><button class="primary" type="submit">添加并扫码登录</button></div>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="qq-config" class="system-dialog" aria-labelledby="qq-config-title"></dialog>
   `;
 }
 
 function renderWeixinPanel(weixin) {
-  if (!weixin?.enabled) {
-    return `
-      <div class="panel-head"><h2>个人微信</h2>${statusPill('未配置', 'muted')}</div>
-      <p class="muted">设置 <code>WEIXIN_ENABLED=true</code> 并重启后，可扫码登录个人微信。</p>
-    `;
-  }
+  const enabled = Boolean(weixin?.enabled);
   return `
-    <div class="panel-head"><h2>个人微信</h2><div id="weixin-status"></div></div>
-    <dl class="kv" id="weixin-details"></dl>
-    <div id="weixin-qr"></div>
-    <div class="card-actions">
-      <button type="button" data-action="weixin-login">扫码登录</button>
-      <button type="button" class="danger" data-action="weixin-logout">退出登录</button>
-    </div>
+    <div class="panel-head"><h2>${platformIcon('weixin')}个人微信</h2><div class="account-tools">
+      <button type="button" role="switch" aria-checked="${enabled}" aria-label="启用个人微信"
+        class="channel-switch weixin-switch" data-action="${enabled ? 'weixin-disable' : 'weixin-enable'}">
+        ${enabled ? '已启用' : '启用'}<span></span>
+      </button>
+      ${iconButton('addAccount', '添加微信账号', 'id="weixin-add"')}
+    </div></div>
+    <div class="account-tabs" id="weixin-tabs" role="group" aria-label="选择微信账号" hidden></div>
+    ${enabled ? `
+      <div class="weixin-info">
+        <strong id="weixin-account"></strong>
+        <div class="account-tools"><div id="weixin-status"></div>
+          ${iconButton('qr', '扫码登录', 'data-action="weixin-login"')}
+          ${iconButton('logout', '退出登录', 'data-action="weixin-logout" hidden')}
+        </div>
+      </div>
+      <div id="weixin-qr"></div>
+      <p class="muted">只能向最近主动发来消息的联系人发送消息。</p>
+      <details class="weixin-stats"><summary>连接详情</summary><dl class="kv" id="weixin-details"></dl></details>
+    ` : '<p class="muted">启用后可扫码登录，已有登录会话会自动恢复。</p>'}
     <p class="action-notice" id="weixin-login-hint" role="status"></p>
-    <p class="muted">微信只能向最近主动给本号发过消息的联系人发送消息。</p>
   `;
 }
 
@@ -106,12 +147,17 @@ function updateWeixinPanel(root, weixin) {
   const panel = root.querySelector('#weixin-panel');
   if (!panel) return;
   if (Boolean(panel.querySelector('#weixin-status')) !== Boolean(weixin?.enabled)) {
+    const focused = panel.contains(document.activeElement);
     panel.innerHTML = renderWeixinPanel(weixin);
+    if (focused) panel.querySelector('.weixin-switch').focus({ preventScroll: true });
   }
+  panel.querySelector('.weixin-switch').disabled = weixinBusy || !weixin;
+  updateNotice(panel.querySelector('#weixin-login-hint'), weixinNotice);
   if (!weixin?.enabled) return;
-  panel.querySelector('#weixin-status').innerHTML = statusPill(weixin.logged_in ? '已登录' : '未登录', weixin.logged_in ? 'good' : 'warning');
+  panel.querySelector('#weixin-account').textContent = weixin.account_user_id || weixin.account_id;
+  const { label, tone } = channelStatuses({ weixin }).weixin;
+  panel.querySelector('#weixin-status').innerHTML = statusPill(label, tone);
   panel.querySelector('#weixin-details').innerHTML = `
-        <dt>账号</dt><dd>${escapeHtml(weixin.account_user_id || weixin.account_id)}</dd>
         <dt>API 地址</dt><dd>${escapeHtml(weixin.base_url)}</dd>
         <dt>已缓存联系人</dt><dd>${escapeHtml(weixin.contacts)}</dd>
         <dt>收 / 发</dt><dd>${escapeHtml(weixin.inbound_total)} / ${escapeHtml(weixin.outbound_total)}</dd>
@@ -123,10 +169,17 @@ function updateWeixinPanel(root, weixin) {
   const content = renderWeixinQr(weixin.login);
   if (qr.innerHTML !== content) qr.innerHTML = content;
   const login = panel.querySelector('[data-action="weixin-login"]');
-  login.textContent = weixin.login?.pending ? '刷新二维码' : '扫码登录';
+  login.title = weixin.login?.pending ? '刷新二维码' : '扫码登录';
+  login.setAttribute('aria-label', login.title);
+  login.innerHTML = actionIcon(weixin.login?.pending ? 'refresh' : 'qr');
   login.disabled = weixinBusy;
-  panel.querySelector('[data-action="weixin-logout"]').disabled = weixinBusy || !weixin.logged_in;
-  updateNotice(panel.querySelector('#weixin-login-hint'), weixinNotice);
+  panel.querySelector('[data-action="weixin-logout"]').hidden = !weixin.logged_in;
+  panel.querySelector('[data-action="weixin-logout"]').disabled = weixinBusy;
+  if (!weixin.logged_in && !weixin.login?.pending && !weixinNotice) {
+    updateNotice(panel.querySelector('#weixin-login-hint'), weixin.last_error
+      ? { text: weixin.last_error, error: true }
+      : { text: '正在获取登录二维码…' });
+  }
 }
 
 // Only focus on entry from a channel, never on subsequent background refreshes.
@@ -137,33 +190,78 @@ export function focusSystemPlatform(root, platform) {
   panel.scrollIntoView({ block: 'center' });
 }
 
-function updateChannels(root, status) {
+function updateChannels(root, snapshot) {
+  const status = selectedStatus(snapshot);
   const channels = channelStatuses(status);
   for (const platform of ['telegram', 'qq']) {
     const { label, tone } = channels[platform];
     root.querySelector(`#${platform}-status`).innerHTML = statusPill(label, tone);
   }
-  const accounts = status?.telegram_accounts || [];
-  root.querySelector('#telegram-accounts').textContent = accounts.length
-    ? accounts.map((item) => `${item.id} ${item.enabled === false ? '停用' : item.connected ? '在线' : '离线'}`).join(' · ')
-    : status ? '暂无' : '—';
+  updateTelegramAccounts(root, status);
   root.querySelector('#telegram-dedupe').textContent = !status ? '—' : status.telegram_dedupe_cross_account ? '已开启' : '已关闭';
-  root.querySelector('#qq-enabled').textContent = !status ? '—' : status.qq_enabled ? '已启用' : '未启用';
+  root.querySelector('#qq-appid').textContent = status?.qq_config?.qq_bot_appid || '未配置';
+  const configure = root.querySelector('#qq-configure');
+  root.querySelector('#qq-add').disabled = !status?.qq_config;
   root.querySelector('#qq-socket').textContent = status?.qq_status || '—';
+  const toggle = root.querySelector('#qq-switch');
+  const enabled = Boolean(status?.qq_enabled && status.qq_config?.qq_bot_appid && status.qq_secret_configured);
+  toggle.setAttribute('aria-checked', String(enabled));
+  toggle.firstChild.textContent = enabled ? '已启用' : '启用';
+  toggle.disabled = !status?.qq_config || toggle.hasAttribute('aria-busy');
+  configure.disabled = toggle.disabled;
   updateWeixinPanel(root, status?.weixin);
+  updateAccountTabs(root, snapshot, 'qq', status?.qq_account);
+  updateAccountTabs(root, snapshot, 'weixin', status?.weixin?.account_id);
+}
+
+function updateMetrics(root, status) {
+  const alive = status?.forward_consumer_alive;
+  root.querySelector('#system-health').innerHTML = alive == null ? statusPill('状态未知', 'muted')
+    : !alive ? statusPill('转发异常', 'bad') : status.forwarding_paused
+      ? statusPill('转发暂停', 'warning') : statusPill('转发正常', 'good');
+  const metrics = root.querySelector('#system-metrics');
+  if (!status) {
+    metrics.textContent = '暂无运行数据';
+    return;
+  }
+  const count = (value) => Number(value ?? 0).toLocaleString('zh-CN');
+  const queue = Number(status.queue_size || 0);
+  const capacity = Number(status.queue_max_size || 0);
+  metrics.innerHTML = `
+    <dl class="api-counts">
+      <div><dt>已启用规则</dt><dd>${count(status.enabled_rules)}<small> / ${count(status.total_rules)}</small></dd></div>
+      <div><dt>转发日志</dt><dd>${count(status.total_logs)}</dd></div>
+      <div><dt>累计丢弃</dt><dd class="${status.queue_dropped_total ? 'api-alert' : ''}">${count(status.queue_dropped_total)}</dd></div>
+      <div><dt>转发重启</dt><dd>${count(status.forward_consumer_restarts)}</dd></div>
+    </dl>
+    <div class="api-queue"><span>待处理消息</span><strong>${count(queue)} / ${count(capacity)}</strong></div>
+    <progress aria-label="队列占用" value="${queue}" max="${Math.max(1, capacity)}"></progress>`;
 }
 
 export function updateSystem(root, current) {
   const status = current.status || {};
   root.querySelector('#mini-app-status').innerHTML = statusPill(status.mini_app_enabled ? '已启用' : '未启用', status.mini_app_enabled ? 'good' : 'warning');
   root.querySelector('#mini-app-url').textContent = status.mini_app_public_url || '未配置';
-  root.querySelector('#system-status-dump').textContent = JSON.stringify(status, null, 2);
+  updateMetrics(root, current.statusError ? null : current.status);
+  const dump = root.querySelector('#system-status-dump');
+  const json = JSON.stringify(status, null, 2);
+  if (dump.textContent !== json) dump.textContent = json;
   const error = current.statusError;
   updateNotice(root.querySelector('#system-status-error'), error && { text: `状态读取失败：${error.message}`, error: true });
   updateChannels(root, current.status);
 }
 
 export function bindSystem(root) {
+  bindRuntimeSettings(root);
+  bindTelegramLogin(root);
+  bindQQConfig(root);
+  bindAccountActions(root);
+  if (selectedStatus(state.status)?.weixin?.login?.pending && !loginPollTimer) startLoginPoll();
+  root.querySelector('#system-refresh').addEventListener('click', async ({ currentTarget: button }) => {
+    button.disabled = true;
+    await refreshStatus();
+    button.disabled = false;
+  });
   bindBackups(root);
   if (!backupBusy && !backupStatus && !backupStatusLoading) {
     backupStatusLoading = true;
@@ -182,28 +280,74 @@ export function bindSystem(root) {
   });
 }
 
+function bindAccountActions(root) {
+  const dialog = root.querySelector('#weixin-add-dialog');
+  const form = dialog.querySelector('form');
+  const notice = form.querySelector('[role="alert"]');
+  const submit = form.querySelector('[type="submit"]');
+  root.querySelector('.system-grid').addEventListener('click', event => {
+    const tab = event.target.closest('[data-channel][data-account]');
+    if (weixinBusy || root.querySelector('#qq-switch').hasAttribute('aria-busy')) return;
+    if (tab) {
+      selection[tab.dataset.channel] = tab.dataset.account;
+      if (tab.dataset.channel === 'weixin') weixinNotice = null;
+      else updateNotice(root.querySelector('#qq-notice'), null);
+      updateChannels(root, state.status);
+      if (selectedStatus(state.status)?.weixin?.login?.pending) startLoginPoll();
+    } else if (event.target.closest('#weixin-add')) {
+      form.reset();
+      notice.textContent = '';
+      dialog.showModal();
+    }
+  });
+  dialog.querySelector('[data-dialog-cancel]').onclick = () => {
+    if (!submit.disabled) dialog.close();
+  };
+  dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const name = form.elements.account.value.trim();
+    try {
+      await api.addWeixin(name);
+      selection.weixin = name;
+      weixinNotice = null;
+      dialog.close();
+      await refreshStatus();
+      startLoginPoll();
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  };
+}
+
 async function runWeixinAction(root, action) {
   if (weixinBusy) return;
-  const login = action === 'weixin-login';
+  const labels = { 'weixin-enable': '启用微信', 'weixin-disable': '停用微信', 'weixin-login': '申请二维码', 'weixin-logout': '退出登录' };
+  if (!labels[action]) return;
   weixinBusy = true;
-  weixinNotice = { text: login ? '正在申请二维码…' : '正在退出登录…' };
-  updateWeixinPanel(root, state.status?.weixin);
+  weixinNotice = { text: `正在${labels[action]}…` };
+  const account = selectedStatus(state.status)?.weixin?.account_id;
+  updateWeixinPanel(root, selectedStatus(state.status)?.weixin);
   try {
-    if (login) {
-      await api.weixinLogin(true);
-      startLoginPoll();
-    } else {
-      await api.weixinLogout();
+    if (action === 'weixin-login') await api.weixinLogin(true, account);
+    else if (action === 'weixin-logout') await api.weixinLogout(account);
+    else await api.setWeixinEnabled(action === 'weixin-enable', account);
+    weixinNotice = null;
+    if (action === 'weixin-enable' || action === 'weixin-login') startLoginPoll();
+    else {
       clearInterval(loginPollTimer);
       loginPollTimer = null;
     }
-    weixinNotice = login ? null : { text: '已退出微信登录。' };
     await refreshStatus();
   } catch (error) {
-    weixinNotice = { text: `${login ? '申请二维码' : '退出登录'}失败：${error.message}`, error: true };
+    weixinNotice = { text: `${labels[action]}失败：${error.message}`, error: true };
   } finally {
     weixinBusy = false;
-    updateWeixinPanel(root, state.status?.weixin);
+    updateChannels(root, state.status);
   }
 }
 
@@ -221,27 +365,20 @@ function renderBackupPanel() {
   const localDate = (value) => new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
   return `
     <section class="panel backup-panel" id="backup-panel" aria-busy="${backupBusy}">
-      <div class="panel-head"><div><p class="eyebrow">FULL SNAPSHOT</p><h2>完整备份与还原</h2></div>${statusPill(pending ? '等待重启还原' : '全部应用数据', pending ? 'warning' : 'neutral')}</div>
-      <p class="muted">规则与目标、RSS 订阅和历史、转发日志、全部配置、Telegram / 微信登录会话、媒体及日志文件。</p>
+      <div class="panel-head"><h2>${icon('archive')} 完整备份与还原</h2>${pending ? statusPill('等待重启还原', 'warning') : ''}</div>
       <div class="backup-actions">
-        <div class="backup-action">
-          <span class="backup-step">01 / 导出</span><h3>保存完整备份</h3>
-          <p class="muted">下载一个 ZIP 文件，用于迁移或恢复到当前时点。</p>
-          <button data-backup-action="download" ${backupBusy || pending ? 'disabled' : ''}>下载完整备份</button>
-        </div>
-        <div class="backup-action">
-          <span class="backup-step">02 / 还原</span><h3>从备份恢复</h3>
-          <p class="muted">先检查文件，再确认覆盖。还原前会自动保留当前数据的备份。</p>
-          <label class="backup-file-label">选择备份文件<input id="backup-file" type="file" accept=".zip,application/zip" ${backupBusy || pending ? 'disabled' : ''} /></label>
-          ${backupStatus ? `<p class="muted">上传上限 ${escapeHtml(sizeLabel(backupStatus.max_archive_bytes))}</p>` : ''}
-        </div>
+        <button type="button" data-backup-action="download" ${backupBusy || pending ? 'disabled' : ''}>${icon('download')}下载备份</button>
+        <button type="button" data-backup-action="upload" ${backupBusy || pending ? 'disabled' : ''}>${icon('restore')}选择备份还原</button>
+        <input id="backup-file" type="file" aria-label="选择备份文件" accept=".zip,application/zip" hidden ${backupBusy || pending ? 'disabled' : ''} />
       </div>
-      <p class="backup-sensitive">备份包含 API Key、机器人凭据和登录会话，请仅保存到可信位置、仅还原可信备份。</p>
+      <p class="muted backup-caption">ZIP${backupStatus ? ` · 上传上限 ${escapeHtml(sizeLabel(backupStatus.max_archive_bytes))}` : ''} · 还原前会校验文件并请求确认</p>
+      <p class="backup-sensitive">${icon('lock')}备份含密钥和登录会话，请妥善保管，仅还原可信文件。</p>
       ${preview ? `
         <div class="backup-preview">
           <h3>备份已通过校验</h3>
           <dl class="kv"><dt>备份时间</dt><dd>${escapeHtml(localDate(preview.created_at))}</dd><dt>文件数量</dt><dd>${escapeHtml(preview.file_count)}</dd><dt>原始数据</dt><dd>${escapeHtml(sizeLabel(preview.unpacked_bytes))}</dd></dl>
           <p class="muted">${(preview.includes || []).map(escapeHtml).join(' · ')}</p>
+          <p class="muted">还原前会自动保留当前数据的备份。</p>
           <label class="backup-confirm"><input id="backup-confirm" type="checkbox" ${backupBusy || pending ? 'disabled' : ''} />我确认用此备份覆盖当前全部应用数据，并重启服务。</label>
           <button class="danger" data-backup-action="restore" disabled>确认还原并重启</button>
         </div>` : ''}
@@ -293,6 +430,7 @@ function bindBackups(root) {
     saveBackup(blob, `tgqq-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.zip`);
     backupMessage = '备份已生成，已开始下载。';
   }));
+  root.querySelector('[data-backup-action="upload"]')?.addEventListener('click', () => root.querySelector('#backup-file').click());
   root.querySelector('#backup-file')?.addEventListener('change', (event) => {
     const file = event.target.files?.[0];
     backupPreview = null;
@@ -333,15 +471,15 @@ function bindBackups(root) {
 
 function startLoginPoll() {
   if (loginPollTimer) clearInterval(loginPollTimer);
-  const deadline = Date.now() + 180_000;
+  const deadline = Date.now() + 300_000;
   let checking = false;
   const timer = setInterval(async () => {
     if (checking) return;
     checking = true;
-    const status = Date.now() < deadline ? await refreshStatus() : null;
+    const status = Date.now() < deadline ? selectedStatus(await refreshStatus()) : null;
     checking = false;
     if (loginPollTimer !== timer) return;
-    if (Date.now() >= deadline || (status?.weixin && !status.weixin.login?.pending)) {
+    if (Date.now() >= deadline || (status?.weixin && (!status.weixin.enabled || status.weixin.logged_in || status.weixin.login?.error))) {
       clearInterval(timer);
       loginPollTimer = null;
     }

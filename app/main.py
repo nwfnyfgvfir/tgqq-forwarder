@@ -8,6 +8,7 @@ import sys
 from contextlib import suppress
 
 from app.backup import DataDirectoryLock, FullBackupService
+from app.channels.accounts import ChannelAccounts
 from app.channels.router import DeliveryRouter
 from app.config import Settings, clear_settings_cache, get_settings
 from app.logging_config import configure_logging
@@ -43,13 +44,15 @@ class ApplicationRuntime:
             lambda: self.account_manager,
             registry=self.telegram_registry,
         )
-        self.qq_sender = QQOfficialSender(self.settings, self._enqueue_forward)
+        self.channels = ChannelAccounts(self.settings, self._enqueue_forward)
+        self.qq_sender = QQOfficialSender(self.settings, self.channels.qq_callback("default"))
         self.weixin_service = WeixinService(self.settings, self._enqueue_forward)
         self.delivery_router = DeliveryRouter(
             self.settings,
             self.qq_sender,
             self.weixin_service,
             self.telegram_delivery,
+            channels=self.channels,
         )
         self.forward_queue = ForwardQueue(
             self.settings,
@@ -85,6 +88,8 @@ class ApplicationRuntime:
             rss_service=self.rss_service,
             rss_worker=self.rss_worker,
             weixin_service=self.weixin_service,
+            qq_sender=self.qq_sender,
+            channels=self.channels,
             restart_callback=self.request_restart,
         )
         self.stop_event = asyncio.Event()
@@ -106,12 +111,17 @@ class ApplicationRuntime:
         return not await self.rule_service.is_paused()
 
     async def start(self) -> None:
-        self.settings.validate_runtime_requirements()
+        if self.channels.enabled_except():
+            self.settings.validate_runtime_requirements(other_channels=True)
+        else:
+            self.settings.validate_runtime_requirements()
         self.data_lock.acquire()
         await self.db.init()
         await self.history_cleanup.start()
-        if self.settings.qq_enabled:
+        if self.settings.qq_enabled and self.settings.qq_configured:
             await self.qq_sender.start()
+        elif self.settings.qq_enabled:
+            logger.info("Waiting for QQ bot configuration in Mini App")
         else:
             logger.info("QQ delivery disabled (QQ_ENABLED=false)")
         await self.forward_queue.start()
@@ -127,6 +137,7 @@ class ApplicationRuntime:
         else:
             logger.info("Telegram ingestion disabled (TELEGRAM_ENABLED=false)")
         await self.weixin_service.start()
+        await self.channels.start()
         await self.admin_bot.start()
         await self.rss_worker.start()
         await self.mini_app_server.start()
@@ -166,6 +177,7 @@ class ApplicationRuntime:
             await self.account_manager.stop_receiving(deadline=deadline)
         await self.media_cleanup.stop()
         await self.forward_queue.stop(deadline=deadline)
+        await self.channels.stop()
         await self.weixin_service.stop()
         await self.telegram_delivery.stop()
         if self.account_manager:

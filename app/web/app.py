@@ -1,19 +1,23 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, Query, status
+from fastapi import Depends, FastAPI, Header, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app.backup import FullBackupService
+from app.channels.accounts import ChannelAccounts
 from app.config import Settings
 from app.platforms import SOURCE_PLATFORMS, TARGET_PLATFORMS, TELEGRAM_TARGET_TYPES, Platform
 from app.qq_official.client import QQTargetInfo
+from app.qq_official.config import QQBotConfig, QQBotOptions
+from app.qq_official.sender import QQOfficialSender
 from app.rss.errors import RssError
 from app.rss.service import RssService
 from app.rss.worker import RssWorker
@@ -22,11 +26,14 @@ from app.rules.models import TelegramForwardMessage, TelegramLink
 from app.rules.service import ForwardRuleService
 from app.storage.models import ForwardStatus, QQTargetType
 from app.telegram_user.accounts import TelegramAccountManager
+from app.telegram_user.web_login import LoginError, LoginResult
 from app.web.auth import MiniAppAuthError, MiniAppSession, validate_init_data
 from app.web.backup_routes import create_backup_router
 from app.web.errors import api_error, auth_http_exception
+from app.web.qq_routes import create_qq_router
 from app.web.rss_routes import create_rss_router, rss_error_response
 from app.web.schemas import (
+    ChannelEnabledRequest,
     DialogResponse,
     ForwardLogResponse,
     MeResponse,
@@ -34,6 +41,7 @@ from app.web.schemas import (
     OptionsResponse,
     PauseRequest,
     PauseResponse,
+    QQAccountResponse,
     QQTargetResponse,
     RuleCreateRequest,
     RuleCreateResponse,
@@ -45,10 +53,12 @@ from app.web.schemas import (
     RuleUpdateRequest,
     StatusResponse,
     TelegramAccountStatusResponse,
+    TelegramLoginRequest,
     WeixinContactResponse,
     WeixinLoginResponse,
     WeixinStatusResponse,
 )
+from app.web.settings_routes import create_settings_router
 from app.weixin.models import WeixinError
 from app.weixin.service import WeixinService
 
@@ -108,6 +118,8 @@ def create_mini_app(
     rss_worker: RssWorker | None = None,
     weixin_service: WeixinService | None = None,
     restart_callback: Callable | None = None,
+    qq_sender: QQOfficialSender | None = None,
+    channels: ChannelAccounts | None = None,
 ) -> FastAPI:
     app = FastAPI(title="TGQQ Forwarder Mini App", docs_url=None, redoc_url=None)
     if settings.mini_app_allowed_origins:
@@ -127,6 +139,24 @@ def create_mini_app(
             raise auth_http_exception(exc) from exc
 
     rss_service = rss_service or RssService(service.db, settings)
+    channel_config_lock = asyncio.Lock()
+    qq_extra = channels.qq if channels else {}
+    weixin_extra = channels.weixin if channels else {}
+    app.include_router(
+        create_settings_router(
+            settings, require_admin_session, restart_callback, channel_config_lock, channels
+        )
+    )
+    app.include_router(
+        create_qq_router(
+            settings,
+            require_admin_session,
+            restart_callback,
+            channel_config_lock,
+            qq_sender,
+            channels,
+        )
+    )
     app.include_router(
         create_backup_router(
             FullBackupService(settings),
@@ -171,19 +201,36 @@ def create_mini_app(
         account_statuses = manager.list_status() if manager else []
         total_rules, enabled_rules, total_logs = await service.counts()
         queue_status = queue_status_getter()
+        bots = [("default", settings, qq_status_getter())]
+        bots.extend((key, bot.settings, bot.status) for key, bot in qq_extra.items())
+        primary_wx = (
+            WeixinStatusResponse.from_status(weixin_service.status())
+            if weixin_service is not None
+            else None
+        )
+        wx = [primary_wx] if primary_wx else []
+        wx.extend(WeixinStatusResponse.from_status(s.status()) for s in weixin_extra.values())
         return StatusResponse(
+            qq_accounts=[
+                QQAccountResponse(
+                    account_id=key,
+                    config=QQBotOptions.model_validate(config),
+                    secret_configured=bool(config.qq_bot_secret),
+                    status=socket,
+                )
+                for key, config, socket in bots
+            ],
+            weixin_accounts=wx,
             telegram_connected=bool(manager and manager.is_any_connected()),
             telegram_accounts=[
                 TelegramAccountStatusResponse.from_status(item) for item in account_statuses
             ],
-            qq_status=qq_status_getter(),
+            qq_status=bots[0][2],
             qq_enabled=settings.qq_enabled,
+            qq_config=QQBotOptions.model_validate(settings),
+            qq_secret_configured=bool(settings.qq_bot_secret),
             telegram_enabled=settings.telegram_enabled,
-            weixin=(
-                WeixinStatusResponse.from_status(weixin_service.status())
-                if weixin_service is not None
-                else None
-            ),
+            weixin=primary_wx,
             forwarding_paused=await service.is_paused(),
             total_rules=total_rules,
             enabled_rules=enabled_rules,
@@ -203,6 +250,34 @@ def create_mini_app(
             mini_app_public_url=settings.mini_app_public_url,
             telegram_dedupe_cross_account=settings.telegram_dedupe_cross_account,
         )
+
+    @app.post("/api/telegram/accounts/{account_id}/login")
+    async def telegram_login(
+        account_id: str,
+        request: Request,
+        response: Response,
+        session: MiniAppSession = Depends(require_admin_session),
+    ) -> LoginResult:
+        manager = account_manager_getter()
+        if not settings.telegram_enabled or not manager:
+            raise api_error(503, "login_unavailable", "Telegram 监听未启用。")
+        # FastAPI's default validation errors include the submitted value.
+        try:
+            payload = TelegramLoginRequest.model_validate_json(await request.body())
+        except ValueError:
+            raise api_error(422, "invalid_login_request", "登录请求格式有误。") from None
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return await manager.login(
+                account_id,
+                session.user.id,
+                payload.action,
+                payload.value.get_secret_value(),
+                payload.attempt_id,
+                create=payload.create,
+            )
+        except LoginError as exc:
+            raise api_error(exc.status, exc.code, str(exc)) from None
 
     @app.patch("/api/settings/paused", response_model=PauseResponse)
     async def set_paused(
@@ -255,46 +330,113 @@ def create_mini_app(
 
     @app.get("/api/qq-targets", response_model=list[QQTargetResponse])
     async def qq_targets(
+        account: str = "default",
         session: MiniAppSession = Depends(require_admin_session),
     ) -> list[QQTargetResponse]:
-        _ = session
-        return [QQTargetResponse.from_target(target) for target in qq_targets_getter()]
+        if account == "default":
+            targets = qq_targets_getter()
+        elif account in qq_extra:
+            targets = qq_extra[account].list_cached_targets()
+        else:
+            raise api_error(404, "unknown_qq", "找不到该 QQ 机器人。")
+        return [QQTargetResponse.from_target(target) for target in targets]
 
-    def _require_weixin() -> WeixinService:
-        if weixin_service is None or not weixin_service.enabled:
+    weixin_lock = asyncio.Lock()
+
+    def _get_weixin(account: str | None) -> WeixinService:
+        if account and account != settings.weixin_account_id:
+            if account not in weixin_extra:
+                raise api_error(404, "unknown_weixin", "找不到该微信账号。")
+            return weixin_extra[account]
+        if weixin_service is None:
+            raise api_error(503, "weixin_unavailable", "当前服务未加载微信通道。")
+        return weixin_service
+
+    @app.post("/api/weixin/accounts", response_model=WeixinStatusResponse, status_code=201)
+    async def add_weixin(
+        account: str,
+        session: MiniAppSession = Depends(require_admin_session),
+    ) -> WeixinStatusResponse:
+        if channels is None:
+            raise api_error(503, "weixin_unavailable", "当前服务未加载账号管理。")
+        async with weixin_lock, channel_config_lock:
+            try:
+                selected = await channels.add_weixin(account)
+            except ValueError as exc:
+                raise api_error(422, "invalid_account", str(exc)) from None
+            except (OSError, WeixinError):
+                raise api_error(
+                    500, "weixin_save_failed", "请检查微信配置和数据目录权限。"
+                ) from None
+            return WeixinStatusResponse.from_status(selected.status())
+
+    @app.patch("/api/weixin/enabled", response_model=WeixinStatusResponse)
+    async def set_weixin_enabled(
+        payload: ChannelEnabledRequest,
+        account: str | None = None,
+        session: MiniAppSession = Depends(require_admin_session),
+    ) -> WeixinStatusResponse:
+        selected = _get_weixin(account)
+        async with weixin_lock, channel_config_lock:
+            if not (
+                payload.enabled
+                or settings.telegram_enabled
+                or (channels and channels.can_disable_weixin(account or settings.weixin_account_id))
+            ):
+                # QQ changes take effect after restart. Do not disable the last channel
+                # while a newly saved QQ configuration is still pending.
+                saved = QQBotConfig.load(settings.data_dir)
+                if not settings.qq_enabled or (saved and not saved.qq_enabled):
+                    raise api_error(422, "last_channel", "请保留至少一个启用的消息通道。")
+            try:
+                await selected.set_enabled(payload.enabled)
+            except WeixinError as exc:
+                raise api_error(409, "weixin_busy", str(exc)) from exc
+            except (OSError, ValueError):
+                raise api_error(
+                    500, "weixin_save_failed", "请检查微信配置和数据目录权限。"
+                ) from None
+            return WeixinStatusResponse.from_status(selected.status())
+
+    def _require_weixin(account: str | None) -> WeixinService:
+        selected = _get_weixin(account) if account or weixin_service is not None else None
+        if selected is None or not selected.enabled:
             raise api_error(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 "weixin_disabled",
-                "微信通道未启用，请设置 WEIXIN_ENABLED=true 并重启",
+                "请先在系统设置中启用个人微信。",
             )
-        return weixin_service
+        return selected
 
     @app.get("/api/weixin/status", response_model=WeixinStatusResponse)
     async def weixin_status(
+        account: str | None = None,
         session: MiniAppSession = Depends(require_admin_session),
     ) -> WeixinStatusResponse:
         _ = session
-        return WeixinStatusResponse.from_status(_require_weixin().status())
+        return WeixinStatusResponse.from_status(_require_weixin(account).status())
 
     @app.get("/api/weixin/contacts", response_model=list[WeixinContactResponse])
     async def weixin_contacts(
+        account: str | None = None,
         session: MiniAppSession = Depends(require_admin_session),
     ) -> list[WeixinContactResponse]:
         _ = session
         return [
             WeixinContactResponse.from_contact(contact)
-            for contact in _require_weixin().list_contacts()
+            for contact in _require_weixin(account).list_contacts()
         ]
 
     @app.post("/api/weixin/login", response_model=WeixinLoginResponse)
     async def weixin_login(
+        account: str | None = None,
         session: MiniAppSession = Depends(require_admin_session),
         force: bool = False,
     ) -> WeixinLoginResponse:
         _ = session
-        service_ = _require_weixin()
         try:
-            login = await service_.begin_login(force=force)
+            async with weixin_lock:
+                login = await _require_weixin(account).begin_login(force=force)
         except WeixinError as exc:
             raise api_error(
                 status.HTTP_502_BAD_GATEWAY,
@@ -305,18 +447,21 @@ def create_mini_app(
 
     @app.get("/api/weixin/login", response_model=WeixinLoginResponse)
     async def weixin_login_status(
+        account: str | None = None,
         session: MiniAppSession = Depends(require_admin_session),
     ) -> WeixinLoginResponse:
         _ = session
         # 轮询由后台长轮询循环负责，这里只读快照，避免重复 hold 同一个二维码。
-        return WeixinLoginResponse.from_login(_require_weixin().login_status())
+        return WeixinLoginResponse.from_login(_require_weixin(account).login_status())
 
     @app.post("/api/weixin/logout")
     async def weixin_logout(
+        account: str | None = None,
         session: MiniAppSession = Depends(require_admin_session),
     ) -> dict[str, bool]:
         _ = session
-        await _require_weixin().logout()
+        async with weixin_lock:
+            await _require_weixin(account).logout()
         return {"logged_out": True}
 
     @app.get("/api/rules", response_model=list[RuleResponse])
@@ -336,7 +481,7 @@ def create_mini_app(
         session: MiniAppSession = Depends(require_admin_session),
     ) -> RuleCreateResponse:
         _ = session
-        _validate_source_account(payload.source_account_id, payload.source_platform)
+        _validate_accounts(payload)
         result = await service.create_or_merge_rule(payload.to_rule(), payload.to_targets())
         return RuleCreateResponse(
             rule=RuleResponse.from_rule(
@@ -450,7 +595,7 @@ def create_mini_app(
         session: MiniAppSession = Depends(require_admin_session),
     ) -> RuleResponse:
         _ = session
-        _validate_source_account(payload.source_account_id, payload.source_platform)
+        _validate_accounts(payload)
         rule = await service.update_rule(rule_id, payload.to_rule_values(), payload.to_targets())
         if rule is None:
             raise api_error(status.HTTP_404_NOT_FOUND, "rule_not_found", "规则不存在")
@@ -546,14 +691,29 @@ def create_mini_app(
             ],
         )
 
-    def _validate_source_account(account_id: str | None, platform: str | None = None) -> None:
+    def _validate_accounts(payload: RuleCreateRequest | RuleUpdateRequest) -> None:
+        accounts = {
+            Platform.WEIXIN.value: {settings.weixin_account_id, *weixin_extra},
+            Platform.QQ.value: {"default", *qq_extra},
+        }
+        for target in payload.targets or []:
+            if target.platform in accounts and target.account_id:
+                if target.account_id not in accounts[target.platform]:
+                    raise api_error(HTTP_422, "invalid_target_account_id", "未知发送账号。")
+                # Keep default targets identical when comparing or merging rules.
+                primary = settings.weixin_account_id if target.platform == "weixin" else "default"
+                if target.account_id == primary:
+                    target.account_id = None
+        account_id = payload.source_account_id
+        platform = payload.source_platform
         if account_id is None:
             return
         known = set()
         if platform in (None, Platform.TELEGRAM.value):
             known |= {account.id for account in settings.telegram_accounts}
-        if platform in (None, Platform.WEIXIN.value) and settings.weixin_enabled:
-            known.add(settings.weixin_account_id)
+        for channel, ids in accounts.items():
+            if platform in (None, channel):
+                known.update(ids)
         if account_id not in known:
             raise api_error(
                 HTTP_422,

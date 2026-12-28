@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -11,12 +12,25 @@ from urllib.parse import urlsplit
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.panel_settings import read_panel
+from app.qq_official.config import QQBotConfig
 from app.rules.templates import DEFAULT_MESSAGE_TEMPLATE
 
 # AI 翻译后端默认地址：OpenAI 兼容的 Chat Completions 端点，可换成任意兼容服务。
 DEFAULT_RSS_TRANSLATE_API_URL = "https://api.openai.com/v1/chat/completions"
 DEFAULT_RSS_TRANSLATE_MODEL = "gpt-4o-mini"
 RESTORED_SETTINGS_FILENAME = ".restored-settings.json"
+WEIXIN_CONFIG_FILENAME = ".weixin.json"
+WEB_TELEGRAM_FILENAME = ".telegram-accounts.json"
+
+
+def check_new_account_id(value: str, existing: Iterable[str]) -> None:
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", value) or re.fullmatch(
+        r"con|prn|aux|nul|com[0-9]|lpt[0-9]", value, re.I
+    ):
+        raise ValueError("账号名请用 1–64 位字母、数字、下划线或短横线，以字母或数字开头。")
+    if value.casefold() in {item.casefold() for item in existing}:
+        raise ValueError("该账号名已使用，请换一个名称。")
 
 
 @dataclass(slots=True)
@@ -178,7 +192,6 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_env: str = "production"
     log_level: str = "INFO"
     data_dir: Path = Path("data")
     log_dir: Path = Path("data/logs")
@@ -401,7 +414,7 @@ class Settings(BaseSettings):
     mini_app_allowed_origins: Annotated[list[str], NoDecode] = []
 
     qq_bot_appid: str = ""
-    qq_bot_secret: str = ""
+    qq_bot_secret: str = Field(default="", repr=False)
     qq_enable_group_c2c: bool = True
     qq_enable_guild_direct_message: bool = False
     qq_allow_send_without_cached_msg_id: bool = True
@@ -601,6 +614,13 @@ class Settings(BaseSettings):
             return account.session_path
         return default_account_session_path(self.telegram_sessions_dir, account_id)
 
+    def new_telegram_account(self, name: str) -> TelegramAccountConfig:
+        check_new_account_id(name, (a.id for a in self.telegram_accounts))
+        path = self.account_session_path(name)
+        if any(a.session_path.resolve() == path.resolve() for a in self.telegram_accounts):
+            raise ValueError("该会话路径已使用，请换一个名称。")
+        return TelegramAccountConfig(id=name, session_path=path)
+
     def ensure_runtime_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -612,14 +632,18 @@ class Settings(BaseSettings):
         # Keep legacy path parent for older docs/tools.
         self.telegram_session_path.parent.mkdir(parents=True, exist_ok=True)
 
-    def validate_runtime_requirements(self) -> None:
+    @property
+    def qq_configured(self) -> bool:
+        return bool(self.qq_bot_appid.strip() and self.qq_bot_secret.strip())
+
+    def validate_runtime_requirements(self, *, other_channels: bool = False) -> None:
         missing: list[str] = []
         if self.telegram_enabled:
             if not self.telegram_api_id:
                 missing.append("TELEGRAM_API_ID")
             if not self.telegram_api_hash:
                 missing.append("TELEGRAM_API_HASH")
-        if self.qq_enabled:
+        if self.qq_enabled and not self.mini_app_enabled:
             if not self.qq_bot_appid:
                 missing.append("QQ_BOT_APPID")
             if not self.qq_bot_secret:
@@ -632,9 +656,13 @@ class Settings(BaseSettings):
         if missing:
             joined = ", ".join(missing)
             raise RuntimeError(f"Missing required settings: {joined}")
-        if self.telegram_enabled and not self.enabled_telegram_accounts():
+        if (
+            self.telegram_enabled
+            and not self.mini_app_enabled
+            and not self.enabled_telegram_accounts()
+        ):
             raise RuntimeError("No enabled Telegram accounts configured")
-        if not (self.telegram_enabled or self.qq_enabled or self.weixin_enabled):
+        if not (self.telegram_enabled or self.qq_enabled or self.weixin_enabled or other_channels):
             raise RuntimeError(
                 "No channel enabled: set TELEGRAM_ENABLED / QQ_ENABLED / WEIXIN_ENABLED"
             )
@@ -644,6 +672,7 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     settings = Settings()
     data_dir = settings.data_dir.resolve()
+    payload = {}
     restored = data_dir / RESTORED_SETTINGS_FILENAME
     if restored.is_file():
         try:
@@ -654,6 +683,48 @@ def get_settings() -> Settings:
             settings = Settings(**payload)
         except Exception:
             raise RuntimeError("还原后的配置文件无效，请检查数据目录中的配置文件") from None
+    panel = read_panel(data_dir)
+    if panel:
+        try:
+            settings = Settings(**{**payload, **panel})
+        except (TypeError, ValueError):
+            raise RuntimeError("无效的运行配置，请检查数据目录中的 .panel-settings.json") from None
+    if settings.mini_app_enabled:
+        if (
+            "telegram_enabled" not in settings.model_fields_set
+            and not settings.telegram_api_id
+            and not settings.telegram_api_hash
+        ):
+            settings.telegram_enabled = False
+        # First-time web setup has no implicit user session to authorize.
+        if (
+            "telegram_api_id" in panel
+            and not settings.telegram_accounts_json
+            and not settings.telegram_phone
+            and not settings.telegram_session_path.exists()
+        ):
+            settings.telegram_accounts = []
+    if qq := QQBotConfig.load(data_dir):
+        settings = settings.model_copy(update=qq.model_dump())
+    weixin = data_dir / WEIXIN_CONFIG_FILENAME
+    if weixin.exists():
+        try:
+            value = json.loads(weixin.read_text(encoding="utf-8"))
+            if not isinstance(value, dict) or not isinstance(value.get("enabled"), bool):
+                raise ValueError("invalid Weixin switch")
+            settings.weixin_enabled = value["enabled"]
+        except (OSError, ValueError):
+            raise RuntimeError("无法读取微信开关，请检查数据目录中的 .weixin.json") from None
+    accounts = data_dir / WEB_TELEGRAM_FILENAME
+    if accounts.exists():
+        try:
+            ids = json.loads(accounts.read_text(encoding="utf-8"))
+            if not isinstance(ids, list):
+                raise ValueError
+            for name in ids:
+                settings.telegram_accounts.append(settings.new_telegram_account(name))
+        except (OSError, TypeError, ValueError):
+            raise RuntimeError("无法读取网页添加的 Telegram 账号列表。") from None
     settings.ensure_runtime_dirs()
     return settings
 

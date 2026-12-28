@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -130,6 +131,29 @@ class ForwarderQQClient(Client):
         self._session_scene: dict[str, str] = {}
         self._targets: dict[tuple[str, str], QQTargetInfo] = {}
         self._recent_message_ids: OrderedDict[str, float] = OrderedDict()
+        self._connections: set[asyncio.Task] = set()
+
+    async def bot_connect(self, session) -> None:
+        # botpy waits for independent shard tasks. Cancelling start() alone
+        # would leave their WebSocket readers running after a live shutdown.
+        task = asyncio.current_task()
+        if self.is_closed() or task is None:
+            return
+        self._connections.add(task)
+        try:
+            await super().bot_connect(session)
+        finally:
+            self._connections.discard(task)
+
+    async def close(self) -> None:
+        try:
+            await super().close()
+        finally:
+            tasks = list(self._connections)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     def remember_session(
         self,
@@ -252,7 +276,7 @@ class ForwarderQQClient(Client):
         chat_title: str,
         chat_type: str,
     ) -> None:
-        if self.on_message is None or not chat_id:
+        if self.on_message is None or not chat_id or self.is_closed():
             return
         message_id = str(getattr(message, "id", "") or "").strip()
         if not message_id or self._is_duplicate(message_id):
@@ -323,6 +347,8 @@ class ForwarderQQClient(Client):
             media_filenames=media_filenames,
             source_platform=Platform.QQ.value,
         )
+        if self.is_closed():
+            return
         try:
             await self.on_message(forward)
         except Exception:

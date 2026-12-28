@@ -72,8 +72,8 @@ class RssPublisher:
         gate = self._gate()
         async with gate.lock:
             loop = asyncio.get_running_loop()
-            delay = gate.next_send_at - loop.time()
-            if delay > 0:
+            # Timers can wake early. Recheck the shared deadline before sending.
+            while (delay := gate.next_send_at - loop.time()) > 0:
                 await asyncio.sleep(delay)
             if self._bot is None:
                 # 与管理 Bot 保持一致：默认沿用环境变量 HTTP(S)_PROXY，显式代理优先。
