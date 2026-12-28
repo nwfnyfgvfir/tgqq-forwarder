@@ -17,7 +17,7 @@ from app.rules.keywords import keywords_from_text_include_regex
 from app.rules.service import ForwardRuleService
 from app.storage.db import Database
 from app.telegram_user.accounts import TelegramAccountStatus
-from app.web.app import create_mini_app
+from app.web.app import _read_build_version, create_mini_app
 
 TOKEN = "123456:TEST_TOKEN"
 AUTH_DATE = 1_700_000_000
@@ -171,6 +171,17 @@ def rule_payload(**overrides):
     return data
 
 
+def test_build_version_uses_only_the_image_stamp(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("TGQQ_IMAGE", "ghcr.io/example/forwarder:v9.9.9")
+    stamp = tmp_path / "BUILD_VERSION"
+    assert _read_build_version(stamp) is None
+    for invalid in (b"\n", b"latest", b"v1.2.3\nother", b"\xff"):
+        stamp.write_bytes(invalid)
+        assert _read_build_version(stamp) is None
+    stamp.write_text("v1.2.3\n", encoding="ascii")
+    assert _read_build_version(stamp) == "v1.2.3"
+
+
 async def test_status_me_dialogs_targets_and_static(api_client) -> None:
     client, _service = api_client
 
@@ -184,6 +195,7 @@ async def test_status_me_dialogs_targets_and_static(api_client) -> None:
 
     assert me.status_code == 200
     assert me.json()["user"]["id"] == 1
+    assert "build_version" in status.json()
     assert status.json()["telegram_connected"] is True
     assert status.json()["queue_size"] == 3
     assert status.json()["queue_max_size"] == 1000

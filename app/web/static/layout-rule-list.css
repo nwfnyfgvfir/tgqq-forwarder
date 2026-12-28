@@ -1,0 +1,109 @@
+/* One list on all screens. The edit button and the details control remain siblings. */
+#rules-view .rule-list {
+  --inset: clamp(.75rem, 1.6vw, 1.4rem);
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+#rules-view .rule-filter {
+  padding: .65rem var(--inset);
+  gap: .4rem .75rem;
+  border-bottom: 1px solid var(--line);
+}
+#rules-view .rule-search-label { flex: 1 1 100%; }
+#rules-view #rule-search { background: var(--panel-strong); border-radius: .65rem; }
+#rules-view #rule-search::placeholder { color: var(--muted); }
+#rules-view .rule-segments button { font-size: .875rem; padding-inline: .45rem; min-width: 44px; }
+#rules-view .filter-note { margin-inline-start: auto; font-size: .78rem; }
+#rules-view .empty-state { border: none; }
+#rules-view .rule-columns { display: none; }
+#rules-view .rule-grid { grid-template-columns: minmax(0, 1fr); gap: 0; margin: 0; background: none; }
+#rules-view .entry {
+  padding: 0 var(--inset);
+  background: none;
+  border: none;
+  border-radius: 0;
+}
+#rules-view .entry:not([hidden]) ~ .entry { border-top: 1px solid var(--line); }
+#rules-view .entry-main {
+  width: 100%;
+  gap: 0;
+  padding: 0 0 .7rem;
+  background: none;
+  outline-offset: -2px;
+}
+#rules-view .entry-title { min-height: 44px; padding-inline-end: 44px; }
+#rules-view .rule-name { min-width: 0; }
+#rules-view .rule-name :is(strong, small), #rules-view .entry-route > span > span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#rules-view .rule-name small { display: none; }
+#rules-view .rule-name strong { font-size: .96rem; font-weight: 650; }
+#rules-view .rule-status { flex: none; }
+#rules-view .entry-more summary { right: var(--inset); top: 0; color: var(--muted); }
+#rules-view .entry-more[open] summary { color: var(--link); }
+#rules-view .entry-note { margin-top: .25rem; font-size: .8rem; }
+
+/* Clip the IDs independently, never the platform labels, arrow or active count. */
+#rules-view .entry-route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.1fr);
+  max-width: 28rem;
+  font-size: .83rem;
+  gap: .45rem;
+}
+#rules-view .entry-route > span { display: flex; align-items: center; gap: .3rem; }
+#rules-view .entry-route > span > span { min-width: 0; }
+#rules-view .entry-route i { color: var(--link); font: 600 1rem/1 var(--font-body); }
+#rules-view .entry-route b { font-size: .78rem; }
+#rules-view .entry-route em { font-style: normal; color: var(--warning); }
+#rules-view .entry-info { gap: .35rem; font-size: .875rem; }
+#rules-view .entry-info small { font: .8rem var(--font-body); }
+#rules-view .rule-route {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: .4rem .85rem;
+  margin: .4rem 0 .65rem;
+  line-height: 1.6;
+}
+#rules-view .rule-route dd { margin: 0; color: var(--ink); }
+#rules-view .rule-route code { font-size: .8rem; }
+#rules-view .card-actions button { min-width: 44px; }
+
+@media (min-width: 901px) {
+  #rules-view .rule-list {
+    --columns: minmax(0, 1fr) minmax(0, 1.85fr) minmax(0, 1.1fr) 4rem;
+    --gap: clamp(.6rem, 1.4vw, 1.35rem);
+  }
+  #rules-view .rule-search-label { flex: 1 1 12rem; max-width: 26rem; }
+  #rules-view .rule-segments { gap: .65rem; }
+  #rules-view .rule-columns, #rules-view .entry-main {
+    display: grid;
+    align-items: center;
+    column-gap: var(--gap);
+  }
+  #rules-view .rule-columns {
+    grid-template-columns: var(--columns) 44px;
+    padding: .6rem var(--inset);
+    border-bottom: 1px solid var(--line);
+    background: var(--panel-strong);
+    color: var(--muted);
+    font-size: .78rem;
+  }
+  #rules-view .rule-columns span:last-child { text-align: center; }
+  #rules-view .entry-main {
+    grid-template-columns: var(--columns);
+    width: calc(100% - 44px - var(--gap));
+    min-height: 64px;
+    padding: .5rem 0;
+  }
+  #rules-view .entry-title { display: contents; }
+  #rules-view .rule-name small { display: block; margin-top: .2rem; font-size: .75rem; }
+  #rules-view .rule-status { order: 1; }
+  #rules-view .entry-note { margin: 0; font-size: .85rem; }
+  #rules-view .entry-more summary { top: 10px; }
+  #rules-view .entry:hover { background: color-mix(in srgb, var(--accent) 4%, var(--panel)); }
+}

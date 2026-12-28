@@ -75,6 +75,10 @@ export function renderSystem(state) {
         ${renderBackupPanel()}
       </section>
     </div>
+    <div class="system-about">
+      <span>TGQQ Forwarder <strong id="build-version"></strong></span>
+      <a href="https://github.com/nwfnyfgvfir/tgqq-forwarder" target="_blank" rel="noopener noreferrer">GitHub 源码 ↗</a>
+    </div>
     <details class="panel system-api">
       <summary>${icon('pulse')} API 运行状态<span id="system-health"></span></summary>
       <div id="system-metrics"></div>
@@ -240,6 +244,7 @@ function updateMetrics(root, status) {
 
 export function updateSystem(root, current) {
   const status = current.status || {};
+  root.querySelector('#build-version').textContent = current.status ? status.build_version || '版本未标注' : '版本未知';
   root.querySelector('#mini-app-status').innerHTML = statusPill(status.mini_app_enabled ? '已启用' : '未启用', status.mini_app_enabled ? 'good' : 'warning');
   root.querySelector('#mini-app-url').textContent = status.mini_app_public_url || '未配置';
   updateMetrics(root, current.statusError ? null : current.status);

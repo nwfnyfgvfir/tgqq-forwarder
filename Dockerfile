@@ -17,6 +17,10 @@ RUN python -m pip install --upgrade pip \
 
 COPY . .
 
+# Stamp the image itself: deployments can use a moving tag such as latest.
+ARG TGQQ_BUILD_VERSION
+RUN printf '%s\n' "$TGQQ_BUILD_VERSION" > app/web/BUILD_VERSION
+
 EXPOSE 8000
 
 CMD ["python", "-m", "app.main"]

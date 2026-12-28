@@ -192,6 +192,7 @@ class QQAccountResponse(BaseModel):
 class StatusResponse(BaseModel):
     qq_accounts: list[QQAccountResponse] = Field(default_factory=list)
     weixin_accounts: list[WeixinStatusResponse] = Field(default_factory=list)
+    build_version: str | None = None
     telegram_connected: bool
     telegram_accounts: list[TelegramAccountStatusResponse] = Field(default_factory=list)
     qq_status: str

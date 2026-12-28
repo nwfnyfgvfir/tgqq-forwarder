@@ -177,6 +177,7 @@ test('save is not interrupted by navigation; merge outcomes are not reported as 
   click('.dashboard-view [data-route="studio"]');
   q('[name="name"]').value = '新闻';
   q('[name="keywords"]').value = 'news';
+  click('[data-action="add-target"]');
   q('[data-field="target_id"]').value = 'fixture';
   click('.save-button');
   back();
@@ -230,6 +231,7 @@ test('native Back consumes RSS dialogs, Studio and detail in order without losin
   rss('new-rule');
   assert.equal(q('[name="source_chat_id"]').value, '-1001');
   assert.equal(q('[name="source_sender_is_bot"]').value, '');
+  click('[data-action="add-target"]');
   q('[data-field="target_id"]').value = 'fixture';
   click('.save-button');
   saveResult({ rule, created: false, updated: false });
